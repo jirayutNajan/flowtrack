@@ -1,0 +1,104 @@
+import { z } from 'zod';
+
+/** Ids: kebab/snake-ish, safe for file names. */
+export const ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+const id = z.string().regex(ID_PATTERN, 'use lowercase letters, digits, "-" or "_" (e.g. "check-expired")');
+
+export const NODE_KINDS = ['start', 'step', 'decision', 'end', 'note', 'group'] as const;
+export type NodeKind = (typeof NODE_KINDS)[number];
+
+export const CodeRefSchema = z
+  .object({
+    file: z.string().min(1),
+    lines: z.tuple([z.number().int().positive(), z.number().int().positive()]),
+    symbol: z.string().min(1).optional(),
+    hash: z.string().min(1).optional(),
+  })
+  .refine((r) => r.lines[1] >= r.lines[0], { message: 'end line must be >= start line', path: ['lines'] });
+export type CodeRef = z.infer<typeof CodeRefSchema>;
+
+export const FlowNodeSchema = z.object({
+  id,
+  kind: z.enum(NODE_KINDS).default('step'),
+  label: z.string().default(''),
+  note: z.string().optional(),
+  parent: id.optional(),
+  code: z.array(CodeRefSchema).optional(),
+});
+export type FlowNode = z.infer<typeof FlowNodeSchema>;
+
+export const FlowEdgeSchema = z.object({
+  from: id,
+  to: id,
+  label: z.string().optional(),
+});
+export type FlowEdge = z.infer<typeof FlowEdgeSchema>;
+
+export const AffectsSchema = z.object({
+  tables: z.array(z.string().min(1)).default([]),
+  flows: z.array(id).default([]),
+});
+
+export const FlowSchema = z
+  .object({
+    id,
+    title: z.string().min(1),
+    description: z.string().optional(),
+    affects: AffectsSchema.default({ tables: [], flows: [] }),
+    nodes: z.array(FlowNodeSchema).default([]),
+    edges: z.array(FlowEdgeSchema).default([]),
+  })
+  .superRefine((flow, ctx) => {
+    const kinds = new Map<string, NodeKind>();
+    flow.nodes.forEach((n, i) => {
+      if (kinds.has(n.id)) ctx.addIssue({ code: 'custom', message: `duplicate node id "${n.id}"`, path: ['nodes', i, 'id'] });
+      kinds.set(n.id, n.kind);
+    });
+    flow.nodes.forEach((n, i) => {
+      if (n.parent === undefined) return;
+      if (n.parent === n.id) ctx.addIssue({ code: 'custom', message: 'node cannot be its own parent', path: ['nodes', i, 'parent'] });
+      else if (kinds.get(n.parent) !== 'group')
+        ctx.addIssue({ code: 'custom', message: `parent "${n.parent}" must be an existing group node`, path: ['nodes', i, 'parent'] });
+    });
+    flow.edges.forEach((e, i) => {
+      for (const end of ['from', 'to'] as const) {
+        if (!kinds.has(e[end])) ctx.addIssue({ code: 'custom', message: `edge ${end} "${e[end]}" is not a node id`, path: ['edges', i, end] });
+      }
+    });
+    if (flow.affects.flows.includes(flow.id))
+      ctx.addIssue({ code: 'custom', message: 'a flow cannot list itself in affects.flows', path: ['affects', 'flows'] });
+  });
+export type Flow = z.infer<typeof FlowSchema>;
+/** Input shape (defaults optional) — what a hand-written YAML file may contain. */
+export type FlowInput = z.input<typeof FlowSchema>;
+
+export const ConfigSchema = z.object({
+  name: z.string().optional(),
+  /** Editor for "Open in editor": e.g. "code", "cursor", "webstorm". Empty/auto = detect. */
+  editor: z.string().optional(),
+  port: z.number().int().positive().optional(),
+});
+export type Config = z.infer<typeof ConfigSchema>;
+
+export const NodeBoxSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number().positive().optional(),
+  height: z.number().positive().optional(),
+});
+export const LayoutSchema = z.object({ nodes: z.record(z.string(), NodeBoxSchema).default({}) });
+export type Layout = z.infer<typeof LayoutSchema>;
+
+/** Format zod issues as short "path: message" lines. */
+export function formatIssues(error: z.ZodError): string[] {
+  return error.issues.map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message));
+}
+
+export function slugify(text: string): string {
+  const s = text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return s || 'flow';
+}
