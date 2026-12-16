@@ -1,0 +1,40 @@
+id: create-project
+title: Create project
+description: Creates a project and its receipt book in one transaction.
+affects:
+  tables: [ project, receipt_book ]
+  flows: [ issue-receipt ]
+nodes:
+  - id: start
+    kind: start
+    label: POST /projects
+  - id: validate
+    kind: step
+    label: Validate name and expiry date
+    code:
+      - file: src/project/createProject.ts
+        lines: [ 9, 10 ]
+        symbol: createProject
+        hash: be1f2551a06d
+  - id: insert
+    kind: step
+    label: INSERT project + receipt_book
+    note: project 1:1 receipt_book
+    code:
+      - file: src/project/createProject.ts
+        lines: [ 12, 19 ]
+        hash: 1f94a248477c
+  - id: schema
+    kind: note
+    label: "Tables: see src/db/schema.sql"
+    code:
+      - file: src/db/schema.sql
+        lines: [ 1, 7 ]
+        hash: f1455d427b3c
+  - id: end
+    kind: end
+    label: Project created
+edges:
+  - { from: start, to: validate }
+  - { from: validate, to: insert }
+  - { from: insert, to: end }

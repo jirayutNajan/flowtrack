@@ -1,0 +1,59 @@
+id: issue-receipt
+title: Issue receipt
+description: User issues a receipt for a project. Fails if the project has expired.
+affects:
+  tables: [ project, receipt_book, receipt ]
+  flows: []
+nodes:
+  - id: start
+    kind: start
+    label: User clicks "Issue receipt"
+    code:
+      - file: src/web/IssueReceiptButton.tsx
+        lines: [ 3, 12 ]
+        symbol: onClick
+        hash: b61a6b1cf46a
+  - id: backend
+    kind: group
+    label: Backend
+  - id: load-project
+    kind: step
+    label: Load project
+    parent: backend
+    code:
+      - file: src/receipt/issueReceipt.ts
+        lines: [ 10, 14 ]
+        symbol: issueReceipt
+        hash: d957ecef60bb
+  - id: check-expired
+    kind: decision
+    label: Project expired?
+    note: เช็คว่า project หมดอายุหรือยัง (expires_at < now)
+    parent: backend
+    code:
+      - file: src/receipt/issueReceipt.ts
+        lines: [ 16, 18 ]
+        hash: 2c4eb7af8060
+  - id: reject
+    kind: step
+    label: Reject 409 "project has expired"
+    parent: backend
+  - id: insert-receipt
+    kind: step
+    label: INSERT receipt, bump book number
+    note: Runs in a transaction; locks the receipt_book row.
+    parent: backend
+    code:
+      - file: src/receipt/issueReceipt.ts
+        lines: [ 20, 31 ]
+        hash: 80b80a2324a4
+  - id: end
+    kind: end
+    label: Done
+edges:
+  - { from: start, to: load-project }
+  - { from: load-project, to: check-expired }
+  - { from: check-expired, to: reject, label: yes }
+  - { from: check-expired, to: insert-receipt, label: no }
+  - { from: insert-receipt, to: end }
+  - { from: reject, to: end }

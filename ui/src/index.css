@@ -1,0 +1,70 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Noto Sans Thai', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  @apply bg-zinc-100 text-zinc-900 antialiased;
+}
+
+/* Code preview (shiki output) */
+.code-preview pre {
+  margin: 0;
+  padding: 8px 0;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+.code-preview code {
+  display: block;
+  min-width: max-content;
+}
+.code-preview .line {
+  display: inline-block;
+  width: 100%;
+  padding-right: 12px;
+}
+.code-preview .line::before {
+  content: attr(data-line);
+  display: inline-block;
+  width: 3.2em;
+  margin-right: 1em;
+  padding-right: 0.6em;
+  text-align: right;
+  color: #6b7280;
+  user-select: none;
+}
+.code-preview .line.hl {
+  background: rgba(59, 130, 246, 0.18);
+  box-shadow: inset 3px 0 0 #60a5fa;
+}
+
+/* React Flow tweaks */
+.react-flow__node.selected > .ft-node {
+  @apply ring-2 ring-blue-500 ring-offset-1;
+}
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: #2563eb !important;
+  stroke-width: 2.5 !important;
+}
+.react-flow__handle {
+  width: 8px;
+  height: 8px;
+  background: #a1a1aa;
+  border: 1.5px solid white;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.react-flow__node:hover .react-flow__handle,
+.react-flow__node.selected .react-flow__handle,
+.react-flow.connecting .react-flow__handle {
+  opacity: 1;
+}

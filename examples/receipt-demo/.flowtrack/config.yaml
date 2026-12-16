@@ -1,0 +1,5 @@
+# flowtrack config
+name: "receipt-demo"
+# editor for "Open in editor": code | cursor | webstorm | zed | ... (empty = auto-detect)
+editor: ""
+port: 4321
