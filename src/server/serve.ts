@@ -14,10 +14,33 @@ export async function startServer(store: Store, port: number): Promise<Running> 
   const uiDir = packagePath('dist', 'ui') ?? undefined;
   const { app, notify } = createApp({ store, uiDir });
 
+  // Watch .flowtrack/ (flows edited by the UI or an agent) and every source file a code link points to
+  // (so "outdated" badges update while an agent edits code).
   let timer: NodeJS.Timeout | undefined;
-  const watcher = watch(store.dir, { ignoreInitial: true }).on('all', () => {
+  const watched = new Set<string>();
+  const watcher = watch(store.dir, { ignoreInitial: true });
+  const syncCodeFiles = () => {
+    for (const flow of store.loadFlows().flows)
+      for (const node of flow.nodes)
+        for (const ref of node.code ?? []) {
+          try {
+            const abs = store.resolveInRepo(ref.file);
+            if (!watched.has(abs)) {
+              watched.add(abs);
+              watcher.add(abs);
+            }
+          } catch {
+            /* path outside repo: reported by check/validate */
+          }
+        }
+  };
+  syncCodeFiles();
+  watcher.on('all', (_event, path) => {
     clearTimeout(timer);
-    timer = setTimeout(() => notify('change'), 120);
+    timer = setTimeout(() => {
+      if (path.startsWith(store.dir)) syncCodeFiles();
+      notify('change');
+    }, 120);
   });
 
   const server = await new Promise<ServerType>((resolve, reject) => {

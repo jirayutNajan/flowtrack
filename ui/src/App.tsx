@@ -279,7 +279,7 @@ export function App() {
         <div className="flex min-h-0 flex-1">
           <Sidebar state={state} entry={entry} updateFlow={updateFlow} onNavigate={navigate} onDelete={deleteFlow} onRename={renameFlow} />
           <main className="min-w-0 flex-1">
-            <ReactFlowProvider>
+            <ReactFlowProvider key={entry.flow.id}>
               <FlowCanvas
                 entry={entry}
                 selection={selection}

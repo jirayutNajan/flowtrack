@@ -5,7 +5,9 @@ import {
   Controls,
   MarkerType,
   MiniMap,
+  Panel,
   ReactFlow,
+  useNodesInitialized,
   useReactFlow,
   type Connection,
   type Edge,
@@ -116,14 +118,15 @@ export function FlowCanvas(props: Props) {
     });
   }, [boxes, flow, check, selection, onResized]);
 
-  // Fit view when switching flows.
-  const [fittedFor, setFittedFor] = useState<string | null>(null);
+  // Fit the view on mount (App remounts per flow) and after auto layout, once nodes are measured.
+  const initialized = useNodesInitialized();
+  const wantFit = useRef(true);
   useEffect(() => {
-    if (boxes && nodes.length && fittedFor !== flow.id) {
-      setFittedFor(flow.id);
-      requestAnimationFrame(() => void rf.fitView({ padding: 0.2, maxZoom: 1.1 }));
+    if (wantFit.current && initialized && boxes && nodes.length) {
+      wantFit.current = false;
+      requestAnimationFrame(() => void rf.fitView({ padding: 0.15, maxZoom: 1.1 }));
     }
-  }, [boxes, nodes.length, fittedFor, flow.id, rf]);
+  }, [initialized, boxes, nodes, rf]);
 
   const edges: Edge[] = useMemo(
     () =>
@@ -164,8 +167,21 @@ export function FlowCanvas(props: Props) {
   const addAtCenter = (kind: NodeKind) => {
     const pane = document.querySelector('.react-flow')?.getBoundingClientRect();
     const center = pane ? rf.screenToFlowPosition({ x: pane.left + pane.width / 2, y: pane.top + pane.height / 2 }) : { x: 0, y: 0 };
-    const jitter = () => Math.round((Math.random() - 0.5) * 60);
-    props.onAdd(kind, { x: center.x - 80 + jitter(), y: center.y - 20 + jitter() }, toLayout(nodesRef.current));
+    // Absolute boxes of top-level-ish nodes; nudge the new block down until it doesn't overlap.
+    const boxesAbs = nodesRef.current.map((n) => {
+      const parent = n.parentId ? nodesRef.current.find((p) => p.id === n.parentId) : undefined;
+      return {
+        x: n.position.x + (parent?.position.x ?? 0),
+        y: n.position.y + (parent?.position.y ?? 0),
+        w: n.measured?.width ?? n.width ?? 160,
+        h: n.measured?.height ?? n.height ?? 44,
+        group: n.type === 'ftgroup',
+      };
+    });
+    const pos = { x: Math.round(center.x - 80), y: Math.round(center.y - 22) };
+    const hits = () => boxesAbs.some((b) => !b.group && pos.x < b.x + b.w + 10 && pos.x + 170 > b.x - 10 && pos.y < b.y + b.h + 10 && pos.y + 50 > b.y - 10);
+    for (let i = 0; i < 40 && hits(); i++) pos.y += 30;
+    props.onAdd(kind, pos, toLayout(nodesRef.current));
   };
 
   return (
@@ -178,7 +194,7 @@ export function FlowCanvas(props: Props) {
         onEdgesChange={onEdgesChange}
         onNodeClick={(_, n) => onSelect({ type: 'node', id: n.id })}
         onEdgeClick={(_, e) => onSelect({ type: 'edge', index: Number(e.id.slice(1)) })}
-        onPaneClick={() => onSelect(null)}
+        onPaneClick={(e) => (e.target as Element).closest?.('.react-flow__pane') && onSelect(null)}
         onNodeDragStop={(_, __, dragged) => {
           const moved = new Map(dragged.map((d) => [d.id, d.position]));
           saveBoxes(nodesRef.current.map((n) => (moved.has(n.id) ? { ...n, position: moved.get(n.id)! } : n)));
@@ -198,20 +214,20 @@ export function FlowCanvas(props: Props) {
       >
         <Background gap={20} color="#d4d4d8" />
         <Controls showInteractive={false} />
+        <Panel position="top-left" className="flex flex-wrap gap-1 rounded-lg border border-zinc-200 bg-white/95 p-1 shadow-sm" data-testid="toolbar">
+          {(['start', 'step', 'decision', 'end', 'note', 'group'] as const).map((k) => (
+            <button key={k} className="rounded px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-100" onClick={() => addAtCenter(k)} title={`Add ${k} block`}>
+              + {k}
+            </button>
+          ))}
+          <span className="mx-1 w-px bg-zinc-200" />
+          <button className="rounded px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-100" onClick={() => ((wantFit.current = true), props.onAutoLayout())} title="Forget saved positions and auto-arrange">
+            ⟳ auto layout
+          </button>
+        </Panel>
         <MiniMap pannable zoomable className="!bg-white" nodeColor={(n) => (n.type === 'ftgroup' ? '#dbeafe' : '#a1a1aa')} style={{ width: 160, height: 110 }} />
       </ReactFlow>
 
-      <div className="absolute left-3 top-3 z-10 flex flex-wrap gap-1 rounded-lg border border-zinc-200 bg-white/95 p-1 shadow-sm" data-testid="toolbar">
-        {(['start', 'step', 'decision', 'end', 'note', 'group'] as const).map((k) => (
-          <button key={k} className="rounded px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-100" onClick={() => addAtCenter(k)} title={`Add ${k} block`}>
-            + {k}
-          </button>
-        ))}
-        <span className="mx-1 w-px bg-zinc-200" />
-        <button className="rounded px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-100" onClick={props.onAutoLayout} title="Forget saved positions and auto-arrange">
-          ⟳ auto layout
-        </button>
-      </div>
     </div>
   );
 }
