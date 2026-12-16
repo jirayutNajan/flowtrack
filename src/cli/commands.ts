@@ -66,7 +66,7 @@ function getFlow(store: Store, id: string): Flow {
 // ---------------------------------------------------------------- init
 
 export const AGENTS_SNIPPET = `## Flow tracker
-This repo tracks main flows in \`.flowtrack/\` (view: \`npx flowtrack serve\`). Before changing logic, use the
+This repo tracks main flows in \`.flowtrack/\` (view: \`flowtrack serve\`). Before changing logic, use the
 \`flowtrack\` skill to see which flows might be affected; after changing, update or relink them.
 Flows are a map, not the source of truth — always confirm against the code.`;
 
