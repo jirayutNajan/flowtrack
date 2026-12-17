@@ -1,4 +1,4 @@
-# flowtrack
+# flowtrack(Temporary name)
 
 A local web tool to **draw and track flows of your codebase** — business steps, real code steps,
 decisions, notes — with blocks linked to code, and hand-filled "might affect" lists
