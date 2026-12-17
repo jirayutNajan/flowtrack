@@ -63,6 +63,83 @@ describe('Store', () => {
     expect(s.loadLayout('a2').nodes.n).toEqual({ x: 1, y: 2 });
   });
 
+  it('keeps flows in folders: create, move, rename folder, delete folder moves flows up', () => {
+    const s = tmpRepo();
+    s.saveFlow({ id: 'a', title: 'A' });
+    s.createFolder('admin');
+    expect(s.loadFlows().folders).toEqual(['admin']);
+    s.moveFlow('a', 'admin/books');
+    let loaded = s.loadFlows();
+    expect(loaded.folderOf.a).toBe('admin/books');
+    expect(loaded.folders).toEqual(['admin', 'admin/books']);
+    expect(existsSync(join(s.flowsDir, 'admin', 'books', 'a.yaml'))).toBe(true);
+
+    // Saving keeps the file where it is; new flows can be created in a folder.
+    s.saveFlow({ ...s.loadFlow('a'), title: 'A2' });
+    s.saveFlow({ id: 'b', title: 'B' }, 'admin');
+    loaded = s.loadFlows();
+    expect(loaded.folderOf).toEqual({ a: 'admin/books', b: 'admin' });
+
+    s.renameFolder('admin', 'back office');
+    expect(s.loadFlows().folderOf).toEqual({ a: 'back office/books', b: 'back office' });
+
+    s.deleteFolder('back office');
+    loaded = s.loadFlows();
+    expect(loaded.folderOf).toEqual({ a: 'books', b: '' });
+    expect(loaded.flows.map((f) => f.title).sort()).toEqual(['A2', 'B']);
+
+    s.renameFlow('a', 'a2');
+    expect(s.loadFlows().folderOf.a2).toBe('books');
+    expect(() => s.createFolder('../x')).toThrow(FlowtrackError);
+    expect(() => s.moveFlow('a2', '.hidden')).toThrow(FlowtrackError);
+  });
+
+  it('reports the same flow id in two folders', () => {
+    const s = tmpRepo();
+    s.saveFlow({ id: 'a', title: 'A' });
+    s.createFolder('x');
+    writeFileSync(join(s.flowsDir, 'x', 'a.yaml'), 'id: a\ntitle: Other A\n');
+    const { flows, errors } = s.loadFlows();
+    expect(flows).toHaveLength(1);
+    expect(errors[0]!.messages[0]).toContain('already used');
+  });
+
+  it('writes tables as plain names unless they have a note or code', () => {
+    const s = tmpRepo();
+    s.saveFlow({
+      id: 't',
+      title: 'T',
+      affects: { tables: ['project', { name: 'receipt_book', note: 'locks the row', code: [{ file: 'src/x.ts', lines: [2, 4] }] }] },
+    });
+    const text = readFileSync(s.flowPath('t'), 'utf8');
+    expect(text).toContain('- project');
+    expect(text).toContain('name: receipt_book');
+    expect(text).toContain('note: locks the row');
+    expect(text).toContain('lines: [ 2, 4 ]');
+    expect(s.loadFlow('t').affects.tables).toEqual([
+      { name: 'project' },
+      { name: 'receipt_book', note: 'locks the row', code: [{ file: 'src/x.ts', lines: [2, 4] }] },
+    ]);
+    // Only names → compact inline list.
+    s.saveFlow({ id: 'u', title: 'U', affects: { tables: ['a', 'b'] } });
+    expect(readFileSync(s.flowPath('u'), 'utf8')).toContain('tables: [ a, b ]');
+  });
+
+  it('saves arrow layout (sides + bend) and drops empty entries', () => {
+    const s = tmpRepo();
+    s.saveFlow({ id: 'a', title: 'A' });
+    s.saveLayout('a', { nodes: { n: { x: 1.4, y: 2 } }, edges: { 'n->m': { from: 'right', to: 'left', dx: 10.6 }, 'x->y': {} } });
+    expect(s.loadLayout('a')).toEqual({ nodes: { n: { x: 1, y: 2 } }, edges: { 'n->m': { from: 'right', to: 'left', dx: 11 } } });
+  });
+
+  it('updates config keeping comments, lists repo files', () => {
+    const s = tmpRepo({ 'src/a.ts': 'x', 'node_modules/p/i.js': 'x', 'README.md': 'x' });
+    s.saveConfig({ editor: 'cursor' });
+    expect(s.loadConfig().editor).toBe('cursor');
+    expect(readFileSync(join(s.dir, 'config.yaml'), 'utf8')).toContain('# editor for');
+    expect(s.listRepoFiles()).toEqual(['README.md', 'src/a.ts']);
+  });
+
   it('confines paths to the repo', () => {
     const s = tmpRepo();
     expect(() => s.resolveInRepo('../etc/passwd')).toThrow(FlowtrackError);

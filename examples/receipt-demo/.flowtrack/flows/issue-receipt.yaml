@@ -2,7 +2,15 @@ id: issue-receipt
 title: Issue receipt
 description: User issues a receipt for a project. Fails if the project has expired.
 affects:
-  tables: [ project, receipt_book, receipt ]
+  tables:
+    - project
+    - name: receipt_book
+      note: Reads next_number and bumps it; the row is locked while the receipt is inserted.
+      code:
+        - file: src/db/schema.sql
+          lines: [ 9, 13 ]
+          hash: 26effda9ecec
+    - receipt
   flows: []
 nodes:
   - id: start

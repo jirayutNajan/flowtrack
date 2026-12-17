@@ -112,11 +112,11 @@ export async function main(argv: string[], io: IO = { stdout: (s) => process.std
   program
     .command('attach')
     .argument('<flow>', 'flow id')
-    .argument('<node>', 'node id')
+    .argument('<node>', 'node id, or table:<name> for an affected table')
     .argument('<code>', 'file:start-end, e.g. src/a.ts:10-24')
     .option('--symbol <name>', 'function/class name to help relocate later')
     .option('--replace', 'replace existing code links of the node')
-    .description('attach a code range to a node (records its hash)')
+    .description('attach a code range to a node or affected table (records its hash)')
     .action(function (this: Command, flow: string, node: string, code: string, opts: { symbol?: string; replace?: boolean }) {
       const res = cmdAttach(ctxOf(this), flow, node, code, opts);
       io.stdout(res.out + '\n');

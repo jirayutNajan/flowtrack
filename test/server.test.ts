@@ -52,6 +52,43 @@ describe('server', () => {
     expect(store.hasFlow('login')).toBe(false);
   });
 
+  it('manages folders, moves flows, saves config and lists files', async () => {
+    const { req, store } = setup();
+    expect((await req('POST', '/api/folders', { path: 'admin' })).status).toBe(200);
+    const { id } = (await (await req('POST', '/api/flows', { title: 'Approve book', folder: 'admin' })).json()) as { id: string };
+    expect((await req('POST', '/api/flows/create-project/move', { folder: 'admin' })).status).toBe(200);
+    let s = (await (await req('GET', '/api/state')).json()) as AppState;
+    expect(s.folders).toEqual(['admin']);
+    expect(Object.fromEntries(s.flows.map((f) => [f.flow.id, f.folder]))).toEqual({ [id]: 'admin', 'create-project': 'admin', 'issue-receipt': '' });
+
+    expect((await req('POST', '/api/folders/rename', { from: 'admin', to: 'back-office' })).status).toBe(200);
+    expect((await req('DELETE', '/api/folders?path=back-office')).status).toBe(200);
+    s = (await (await req('GET', '/api/state')).json()) as AppState;
+    expect(s.folders).toEqual([]);
+    expect(s.flows.every((f) => f.folder === '')).toBe(true);
+    expect((await req('POST', '/api/folders', { path: '../evil' })).status).toBe(400);
+
+    await req('PUT', '/api/config', { editor: 'zed' });
+    expect(store.loadConfig().editor).toBe('zed');
+
+    const { files } = (await (await req('GET', '/api/files')).json()) as { files: string[] };
+    expect(files).toContain('src/receipt/issueReceipt.ts');
+    expect(files.some((f) => f.startsWith('.flowtrack'))).toBe(false);
+
+    const full = (await (await req('GET', '/api/file?path=src/db/schema.sql&full=1')).json()) as { from: number; to: number; total: number };
+    expect([full.from, full.to]).toEqual([1, full.total]);
+  });
+
+  it('checks and relinks code links on affected tables', async () => {
+    const { req, store } = setup();
+    const flow = store.loadFlow('create-project');
+    flow.affects.tables = [{ name: 'project', note: 'created here', code: [{ file: 'src/db/schema.sql', lines: [1, 3] }] }, { name: 'receipt_book' }];
+    const put = (await (await req('PUT', '/api/flows/create-project', { flow })).json()) as AppState['flows'][number];
+    const ref = put.check.refs.find((r) => r.table === 'project')!;
+    expect(ref.status).toBe('ok');
+    expect(store.loadFlow('create-project').affects.tables[0]!.code![0]!.hash).toBeTruthy();
+  });
+
   it('saves and clears layout', async () => {
     const { req, store } = setup();
     await req('PUT', '/api/flows/create-project/layout', { nodes: { start: { x: 10.4, y: 20 } } });

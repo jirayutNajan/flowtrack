@@ -1,18 +1,27 @@
-import { useState } from 'react';
-import type { CodeRef, Flow, FlowEntry, FlowNode, NodeKind, RefCheck } from '../api';
+import { useRef, useState, type DragEvent } from 'react';
+import type { AppState, CodeRef, EdgeLayout, Flow, FlowEntry, FlowNode, NodeKind, RefCheck, Side, TableRef } from '../api';
+import { edgeKey } from '../layout';
+import { matchByName, readDrop, toRepoPath } from '../paths';
 import { CodePreview } from './CodePreview';
-import { Button, CommitInput, STATUS_CHIP, Section } from './ui';
+import { FilePicker, repoFiles } from './FilePicker';
 import type { Selection } from './FlowCanvas';
+import { Button, CommitInput, STATUS_CHIP, Section } from './ui';
 
 const KINDS: NodeKind[] = ['start', 'step', 'decision', 'end', 'note', 'group'];
+const norm = (s: string) => s.trim().toLowerCase();
 
 interface Props {
+  state: AppState;
   entry: FlowEntry;
   selection: Selection;
   onSelect: (s: Selection) => void;
   updateFlow: (fn: (f: Flow) => Flow) => void;
+  onRenameNode: (oldId: string, newId: string) => void;
+  onEdgeLayout: (index: number, patch: EdgeLayout | null) => void;
   onRelink: () => void;
   onError: (msg: string) => void;
+  onOpenFlow: (id: string, sel?: Selection) => void;
+  onFindTable: (table: string) => void;
 }
 
 export function Inspector(props: Props) {
@@ -20,11 +29,20 @@ export function Inspector(props: Props) {
   const node = selection?.type === 'node' ? entry.flow.nodes.find((n) => n.id === selection.id) : undefined;
   const edgeIndex = selection?.type === 'edge' ? selection.index : -1;
   const edge = edgeIndex >= 0 ? entry.flow.edges[edgeIndex] : undefined;
+  const table = selection?.type === 'table' ? entry.flow.affects.tables.find((t) => norm(t.name) === norm(selection.name)) : undefined;
 
   return (
-    <aside className="flex h-full w-[400px] shrink-0 flex-col overflow-y-auto border-l border-zinc-200 bg-white" data-testid="inspector">
-      {node ? <NodePanel key={node.id} node={node} {...props} /> : edge ? <EdgePanel index={edgeIndex} {...props} /> : <Overview {...props} />}
-    </aside>
+    <div className="h-full overflow-y-auto" data-testid="inspector">
+      {node ? (
+        <NodePanel key={node.id} node={node} {...props} />
+      ) : edge ? (
+        <EdgePanel index={edgeIndex} {...props} />
+      ) : table ? (
+        <TablePanel key={table.name} table={table} {...props} />
+      ) : (
+        <Overview {...props} />
+      )}
+    </div>
   );
 }
 
@@ -34,7 +52,7 @@ function Overview({ entry, onSelect, onRelink }: Props) {
   return (
     <>
       <Section title="Code Preview">
-        <p className="text-sm text-zinc-500">Click a block to see its details and attached code.</p>
+        <p className="text-sm text-zinc-500">Click a block, arrow or table to see its details and attached code.</p>
       </Section>
       <Section
         title={`Code links (${entry.check.refs.length})`}
@@ -45,10 +63,16 @@ function Overview({ entry, onSelect, onRelink }: Props) {
         {entry.check.refs.length > 0 && bad.length === 0 && <p className="text-sm text-emerald-700">✓ All code links are up to date.</p>}
         <ul className="space-y-1">
           {bad.map((r) => (
-            <li key={`${r.nodeId}-${r.index}`}>
-              <button className="w-full rounded px-1 py-1 text-left text-xs hover:bg-zinc-50" onClick={() => onSelect({ type: 'node', id: r.nodeId })}>
+            <li key={`${r.table ?? r.nodeId}-${r.index}`}>
+              <button
+                className="w-full rounded px-1 py-1 text-left text-xs hover:bg-zinc-50"
+                onClick={() => onSelect(r.table ? { type: 'table', name: r.table } : { type: 'node', id: r.nodeId })}
+              >
                 <span className={`mr-1 rounded px-1 py-px text-[10px] font-semibold ${STATUS_CHIP[r.status]}`}>{r.status}</span>
-                <span className="font-medium">{r.nodeId}</span> <span className="font-mono text-zinc-500">{r.ref.file}:{r.ref.lines.join('-')}</span>
+                <span className="font-medium">{r.table ? `table ${r.table}` : r.nodeId}</span>{' '}
+                <span className="font-mono text-zinc-500">
+                  {r.ref.file}:{r.ref.lines.join('-')}
+                </span>
                 <div className="pl-1 text-zinc-500">{r.message}</div>
               </button>
             </li>
@@ -57,7 +81,9 @@ function Overview({ entry, onSelect, onRelink }: Props) {
       </Section>
       <Section title="Tips">
         <ul className="list-disc space-y-1 pl-4 text-xs text-zinc-500">
-          <li>Drag from a block's bottom dot to another block to connect.</li>
+          <li>Drag from a block's dot to another block to connect. Arrows pick their sides automatically.</li>
+          <li>Select an arrow, then drag its middle to move it, or drag an end onto another dot.</li>
+          <li>Drop a block on a group to put it in the group; drag it out to take it out.</li>
           <li>Select a block or arrow and press Delete to remove it.</li>
           <li>Changes are saved to <code>.flowtrack/</code> in your repo.</li>
         </ul>
@@ -66,26 +92,17 @@ function Overview({ entry, onSelect, onRelink }: Props) {
   );
 }
 
-function NodePanel({ node, entry, updateFlow, onSelect, onError }: Props & { node: FlowNode }) {
-  const [active, setActive] = useState(0);
+function NodePanel({ node, entry, updateFlow, onRenameNode, onError, state }: Props & { node: FlowNode }) {
   const refs = node.code ?? [];
-  const checks = entry.check.refs.filter((r) => r.nodeId === node.id);
+  const checks = entry.check.refs.filter((r) => r.nodeId === node.id && !r.table);
   const groups = entry.flow.nodes.filter((n) => n.kind === 'group' && n.id !== node.id);
-  const activeRef = refs[Math.min(active, refs.length - 1)];
-
   const patch = (p: Partial<FlowNode>) => updateFlow((f) => ({ ...f, nodes: f.nodes.map((n) => (n.id === node.id ? { ...n, ...p } : n)) }));
-  const setCode = (code: CodeRef[]) => patch({ code });
 
   const rename = (newId: string) => {
     const id = newId.trim();
     if (!id || id === node.id) return;
     if (entry.flow.nodes.some((n) => n.id === id)) return onError(`id "${id}" is already used`);
-    updateFlow((f) => ({
-      ...f,
-      nodes: f.nodes.map((n) => ({ ...n, id: n.id === node.id ? id : n.id, parent: n.parent === node.id ? id : n.parent })),
-      edges: f.edges.map((e) => ({ ...e, from: e.from === node.id ? id : e.from, to: e.to === node.id ? id : e.to })),
-    }));
-    onSelect({ type: 'node', id });
+    onRenameNode(node.id, id);
   };
 
   return (
@@ -118,6 +135,7 @@ function NodePanel({ node, entry, updateFlow, onSelect, onError }: Props & { nod
                 value={node.parent ?? ''}
                 onChange={(e) => patch({ parent: e.target.value || undefined })}
                 disabled={node.kind === 'group'}
+                data-testid="node-group"
               >
                 <option value="">— none —</option>
                 {groups.map((g) => (
@@ -138,8 +156,82 @@ function NodePanel({ node, entry, updateFlow, onSelect, onError }: Props & { nod
           </label>
         </div>
       </Section>
+      <CodeLinks refs={refs} checks={checks} onChange={(code) => patch({ code })} onError={onError} root={state.project.root} />
+    </>
+  );
+}
 
-      <Section title={`Code links (${refs.length})`} testId="code-links">
+function TablePanel({ table, entry, state, updateFlow, onError, onSelect, onOpenFlow, onFindTable }: Props & { table: TableRef }) {
+  const checks = entry.check.refs.filter((r) => r.table === table.name);
+  const patch = (p: Partial<TableRef>) =>
+    updateFlow((f) => ({ ...f, affects: { ...f.affects, tables: f.affects.tables.map((t) => (t.name === table.name ? { ...t, ...p } : t)) } }));
+  const rename = (v: string) => {
+    const name = v.trim();
+    if (!name || name === table.name) return;
+    if (entry.flow.affects.tables.some((t) => t !== table && norm(t.name) === norm(name))) return onError(`table "${name}" is already listed`);
+    patch({ name });
+    onSelect({ type: 'table', name });
+  };
+  const others = state.flows.filter((e) => e.flow.id !== entry.flow.id && e.flow.affects.tables.some((t) => norm(t.name) === norm(table.name)));
+
+  return (
+    <>
+      <Section
+        title="Affected table"
+        testId="table-panel"
+        help="Why this flow might affect the table: what it reads or writes, which columns, locks… Link the query or migration below."
+        right={
+          <Button variant="ghost" onClick={() => onFindTable(table.name)} title="Show every flow that lists this table">
+            Find in all flows
+          </Button>
+        }
+      >
+        <div className="space-y-2">
+          <label className="block text-xs text-zinc-500">
+            Table
+            <CommitInput value={table.name} onCommit={rename} className="font-mono" testId="table-name" />
+          </label>
+          <label className="block text-xs text-zinc-500">
+            Note
+            <CommitInput
+              multiline
+              value={table.note ?? ''}
+              onCommit={(note) => patch({ note: note || undefined })}
+              placeholder="e.g. INSERT receipt_book; locks the row while issuing"
+              testId="table-note"
+            />
+          </label>
+        </div>
+      </Section>
+      <CodeLinks refs={table.code ?? []} checks={checks} onChange={(code) => patch({ code: code.length ? code : undefined })} onError={onError} root={state.project.root} />
+      {others.length > 0 && (
+        <Section title="Also listed by">
+          <ul className="space-y-1">
+            {others.map((o) => {
+              const t = o.flow.affects.tables.find((x) => norm(x.name) === norm(table.name));
+              return (
+                <li key={o.flow.id}>
+                  <button className="text-left text-sm text-blue-700 hover:underline" onClick={() => onOpenFlow(o.flow.id, { type: 'table', name: t?.name ?? table.name })}>
+                    {o.flow.title}
+                  </button>
+                  {t?.note && <div className="line-clamp-2 text-xs text-zinc-500">{t.note}</div>}
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
+      )}
+    </>
+  );
+}
+
+/** Code links of a block or table: list, add (type / browse / drop a file), preview. */
+function CodeLinks({ refs, checks, onChange, onError, root }: { refs: CodeRef[]; checks: RefCheck[]; onChange: (r: CodeRef[]) => void; onError: (m: string) => void; root: string }) {
+  const [active, setActive] = useState(0);
+  const activeRef = refs[Math.min(active, refs.length - 1)];
+  return (
+    <>
+      <Section title={`Code links (${refs.length})`} testId="code-links" help="File + line range this describes. flowtrack remembers the code and flags the link when it moves or changes.">
         <ul className="space-y-1">
           {refs.map((r, i) => {
             const c = checks.find((x) => x.index === i);
@@ -150,15 +242,14 @@ function NodePanel({ node, entry, updateFlow, onSelect, onError }: Props & { nod
                 check={c}
                 active={activeRef === r}
                 onClick={() => setActive(i)}
-                onRemove={() => setCode(refs.filter((_, j) => j !== i))}
-                onAccept={(lines) => setCode(refs.map((x, j) => (j === i ? { ...x, lines, hash: undefined } : x)))}
+                onRemove={() => onChange(refs.filter((_, j) => j !== i))}
+                onAccept={(lines) => onChange(refs.map((x, j) => (j === i ? { ...x, lines, hash: undefined } : x)))}
               />
             );
           })}
         </ul>
-        <AddCodeRef onAdd={(ref) => (setCode([...refs, ref]), setActive(refs.length))} onError={onError} />
+        <AddCodeRef root={root} onAdd={(ref) => (onChange([...refs, ref]), setActive(refs.length))} onError={onError} />
       </Section>
-
       {activeRef && (
         <div className="p-3">
           <CodePreview codeRef={activeRef} onError={onError} />
@@ -168,14 +259,7 @@ function NodePanel({ node, entry, updateFlow, onSelect, onError }: Props & { nod
   );
 }
 
-function CodeRefRow(props: {
-  codeRef: CodeRef;
-  check?: RefCheck;
-  active: boolean;
-  onClick: () => void;
-  onRemove: () => void;
-  onAccept: (lines: [number, number]) => void;
-}) {
+function CodeRefRow(props: { codeRef: CodeRef; check?: RefCheck; active: boolean; onClick: () => void; onRemove: () => void; onAccept: (lines: [number, number]) => void }) {
   const { codeRef: r, check } = props;
   return (
     <li className={`rounded border px-2 py-1 ${props.active ? 'border-blue-300 bg-blue-50' : 'border-transparent hover:bg-zinc-50'}`} data-testid="code-ref">
@@ -183,7 +267,11 @@ function CodeRefRow(props: {
         <button className="min-w-0 flex-1 truncate text-left font-mono text-xs" onClick={props.onClick} title={r.file}>
           {r.file}:{r.lines[0]}-{r.lines[1]}
         </button>
-        {check && <span className={`rounded px-1 py-px text-[10px] font-semibold ${STATUS_CHIP[check.status]}`} data-testid="ref-status">{check.status}</span>}
+        {check && (
+          <span className={`rounded px-1 py-px text-[10px] font-semibold ${STATUS_CHIP[check.status]}`} data-testid="ref-status">
+            {check.status}
+          </span>
+        )}
         <button className="px-1 text-zinc-400 hover:text-red-600" onClick={props.onRemove} title="Remove link" aria-label="Remove link">
           ×
         </button>
@@ -207,50 +295,131 @@ function CodeRefRow(props: {
   );
 }
 
-function AddCodeRef({ onAdd, onError }: { onAdd: (r: CodeRef) => void; onError: (m: string) => void }) {
+const SPEC = /^(.+?):(\d+)(?:-(\d+))?$/;
+
+function AddCodeRef({ onAdd, onError, root }: { onAdd: (r: CodeRef) => void; onError: (m: string) => void; root: string }) {
   const [spec, setSpec] = useState('');
   const [symbol, setSymbol] = useState('');
-  const submit = () => {
-    const m = /^(.+?):(\d+)(?:-(\d+))?$/.exec(spec.trim());
-    if (!m) return onError('Use file:start-end, e.g. src/receipt/issue.ts:10-24');
-    const a = Number(m[2]);
-    const b = m[3] ? Number(m[3]) : a;
-    if (b < a) return onError('End line must be ≥ start line');
-    onAdd({ file: m[1]!.replace(/^\.\//, ''), lines: [a, b], ...(symbol.trim() ? { symbol: symbol.trim() } : {}) });
+  const [over, setOver] = useState(false);
+  const [picker, setPicker] = useState<{ file?: string; lines?: [number, number]; query?: string } | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+
+  const add = (file: string, lines: [number, number]) => {
+    onAdd({ file: file.replace(/^\.\//, ''), lines, ...(symbol.trim() ? { symbol: symbol.trim() } : {}) });
     setSpec('');
     setSymbol('');
   };
+  const submit = () => {
+    const m = SPEC.exec(spec.trim());
+    if (!m) {
+      if (spec.trim() && !spec.includes(':')) return setPicker({ file: spec.trim() });
+      return onError('Use file:start-end, e.g. src/receipt/issue.ts:10-24 — or Browse to pick lines');
+    }
+    const a = Number(m[2]);
+    const b = m[3] ? Number(m[3]) : a;
+    if (b < a) return onError('End line must be ≥ start line');
+    add(m[1]!, [a, b]);
+  };
+  /** A file was chosen (browse or drop) but no lines yet: put "path:" in the box for the user to finish. */
+  const fileOnly = (file: string) => {
+    setSpec(`${file}:`);
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(file.length + 1, file.length + 1);
+    });
+  };
+
+  const onDrop = async (e: DragEvent) => {
+    e.preventDefault();
+    setOver(false);
+    const [d] = readDrop(e.dataTransfer);
+    if (!d) return onError('Drop a file from your editor or file manager');
+    let file = d.abs ? toRepoPath(d.abs, root) : null;
+    if (d.abs && !file) return onError(`${d.abs} is not inside this repo (${root})`);
+    if (!file) {
+      // Finder gives only the name: find it in the repo.
+      const hits = matchByName(d.name, await repoFiles().catch(() => [] as string[]));
+      if (hits.length === 1) file = hits[0]!;
+      else return setPicker({ query: d.name });
+    }
+    if (d.lines) setSpec(`${file}:${d.lines[0]}-${d.lines[1]}`);
+    else fileOnly(file);
+  };
+
   return (
-    <form
-      className="mt-2 flex gap-1"
-      onSubmit={(e) => {
+    <div
+      className={`mt-2 rounded-md border border-dashed p-1.5 transition-colors ${over ? 'border-blue-500 bg-blue-50' : 'border-zinc-300'}`}
+      onDragOver={(e) => {
+        if (![...e.dataTransfer.types].some((t) => t === 'Files' || t === 'text/uri-list' || t === 'text/plain' || t === 'resourceurls' || t === 'codefiles')) return;
         e.preventDefault();
-        submit();
+        e.dataTransfer.dropEffect = 'copy';
+        setOver(true);
       }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => void onDrop(e)}
+      data-testid="code-drop"
     >
-      <input
-        className="min-w-0 flex-[3] rounded border border-zinc-300 px-2 py-1 font-mono text-xs outline-none focus:border-blue-500"
-        placeholder="src/file.ts:10-24"
-        value={spec}
-        onChange={(e) => setSpec(e.target.value)}
-        data-testid="add-code-spec"
-      />
-      <input
-        className="min-w-0 flex-[2] rounded border border-zinc-300 px-2 py-1 font-mono text-xs outline-none focus:border-blue-500"
-        placeholder="symbol (opt.)"
-        value={symbol}
-        onChange={(e) => setSymbol(e.target.value)}
-      />
-      <Button variant="primary" testId="add-code-submit">
-        Attach
-      </Button>
-    </form>
+      <form
+        className="flex gap-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <input
+          ref={input}
+          className="min-w-0 flex-[3] rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-blue-500"
+          placeholder="src/file.ts:10-24"
+          value={spec}
+          onChange={(e) => setSpec(e.target.value)}
+          data-testid="add-code-spec"
+        />
+        <input
+          className="min-w-0 flex-[2] rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-blue-500"
+          placeholder="symbol (opt.)"
+          value={symbol}
+          onChange={(e) => setSymbol(e.target.value)}
+        />
+        <Button variant="primary" testId="add-code-submit">
+          Attach
+        </Button>
+      </form>
+      <div className="mt-1 flex items-center justify-between gap-2 px-0.5 text-[11px] text-zinc-500">
+        <span>{over ? 'Drop to use this file' : 'Drop a file here, or'}</span>
+        <button
+          type="button"
+          className="font-medium text-blue-700 hover:underline"
+          onClick={() => {
+            const m = SPEC.exec(spec.trim()) ?? /^(.+?):?$/.exec(spec.trim());
+            setPicker(m?.[1] ? { file: m[1], ...(m[2] ? { lines: [Number(m[2]), Number(m[3] ?? m[2])] as [number, number] } : {}) } : {});
+          }}
+          data-testid="browse-code"
+        >
+          {SPEC.exec(spec.trim()) || spec.trim().endsWith(':') ? 'Pick lines…' : 'Browse files…'}
+        </button>
+      </div>
+      {picker && (
+        <FilePicker
+          {...picker}
+          onClose={() => setPicker(null)}
+          onPick={(file, lines) => {
+            setPicker(null);
+            if (lines) add(file, lines);
+            else fileOnly(file);
+          }}
+        />
+      )}
+    </div>
   );
 }
 
-function EdgePanel({ index, entry, updateFlow, onSelect }: Props & { index: number }) {
+const SIDE_OPTIONS: (Side | '')[] = ['', 'top', 'right', 'bottom', 'left'];
+
+function EdgePanel({ index, entry, updateFlow, onSelect, onEdgeLayout }: Props & { index: number }) {
   const edge = entry.flow.edges[index]!;
+  const l = entry.layout.edges?.[edgeKey(edge)] ?? {};
   const label = (id: string) => entry.flow.nodes.find((n) => n.id === id)?.label || id;
+  const setSide = (end: 'from' | 'to', v: string) => onEdgeLayout(index, { ...l, [end]: (v || undefined) as Side | undefined });
   return (
     <Section title="Arrow" testId="edge-panel">
       <p className="mb-2 text-sm">
@@ -264,7 +433,25 @@ function EdgePanel({ index, entry, updateFlow, onSelect }: Props & { index: numb
           testId="edge-label"
         />
       </label>
-      <div className="mt-3">
+      <div className="mt-2 flex gap-2">
+        {(['from', 'to'] as const).map((end) => (
+          <label key={end} className="block flex-1 text-xs text-zinc-500">
+            {end === 'from' ? 'Leaves from' : 'Enters at'}
+            <select className="w-full rounded border border-zinc-300 bg-white px-2 py-1 text-sm" value={l[end] ?? ''} onChange={(e) => setSide(end, e.target.value)} data-testid={`edge-side-${end}`}>
+              {SIDE_OPTIONS.map((s) => (
+                <option key={s} value={s}>
+                  {s || 'auto'}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+      <p className="mt-2 text-[11px] text-zinc-500">Drag the arrow's middle to move it; drag either end onto another dot to re-attach it.</p>
+      <div className="mt-3 flex gap-2">
+        <Button onClick={() => onEdgeLayout(index, null)} disabled={!l.from && !l.to && !l.dx && !l.dy} testId="edge-reset" title="Back to automatic sides and a straight middle">
+          Reset shape
+        </Button>
         <Button
           variant="danger"
           onClick={() => {

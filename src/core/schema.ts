@@ -34,8 +34,20 @@ export const FlowEdgeSchema = z.object({
 });
 export type FlowEdge = z.infer<typeof FlowEdgeSchema>;
 
+/** A table this flow might affect, with an optional note and code links (e.g. the migration or query). */
+export const TableRefObjectSchema = z.object({
+  name: z.string().min(1),
+  note: z.string().optional(),
+  code: z.array(CodeRefSchema).optional(),
+});
+/** In YAML a table is either a plain name (`project`) or `{ name, note?, code? }`. */
+export const TableRefSchema = z
+  .union([z.string().min(1), TableRefObjectSchema])
+  .transform((t) => (typeof t === 'string' ? { name: t } : t));
+export type TableRef = z.infer<typeof TableRefObjectSchema>;
+
 export const AffectsSchema = z.object({
-  tables: z.array(z.string().min(1)).default([]),
+  tables: z.array(TableRefSchema).default([]),
   flows: z.array(id).default([]),
 });
 
@@ -65,6 +77,12 @@ export const FlowSchema = z
         if (!kinds.has(e[end])) ctx.addIssue({ code: 'custom', message: `edge ${end} "${e[end]}" is not a node id`, path: ['edges', i, end] });
       }
     });
+    const tableNames = new Set<string>();
+    flow.affects.tables.forEach((t, i) => {
+      const k = t.name.trim().toLowerCase();
+      if (tableNames.has(k)) ctx.addIssue({ code: 'custom', message: `table "${t.name}" is listed twice`, path: ['affects', 'tables', i] });
+      tableNames.add(k);
+    });
     if (flow.affects.flows.includes(flow.id))
       ctx.addIssue({ code: 'custom', message: 'a flow cannot list itself in affects.flows', path: ['affects', 'flows'] });
   });
@@ -86,8 +104,25 @@ export const NodeBoxSchema = z.object({
   width: z.number().positive().optional(),
   height: z.number().positive().optional(),
 });
-export const LayoutSchema = z.object({ nodes: z.record(z.string(), NodeBoxSchema).default({}) });
+export const SIDES = ['top', 'right', 'bottom', 'left'] as const;
+export type Side = (typeof SIDES)[number];
+/** How one arrow is drawn: which side of each block it attaches to, and how far its middle is dragged. */
+export const EdgeLayoutSchema = z.object({
+  from: z.enum(SIDES).optional(),
+  to: z.enum(SIDES).optional(),
+  dx: z.number().optional(),
+  dy: z.number().optional(),
+});
+export type EdgeLayout = z.infer<typeof EdgeLayoutSchema>;
+/** Key of an arrow in the layout file. */
+export const edgeKey = (e: { from: string; to: string }) => `${e.from}->${e.to}`;
+
+export const LayoutSchema = z.object({
+  nodes: z.record(z.string(), NodeBoxSchema).default({}),
+  edges: z.record(z.string(), EdgeLayoutSchema).default({}),
+});
 export type Layout = z.infer<typeof LayoutSchema>;
+export type LayoutInput = z.input<typeof LayoutSchema>;
 
 /** Format zod issues as short "path: message" lines. */
 export function formatIssues(error: z.ZodError): string[] {

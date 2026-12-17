@@ -4,12 +4,14 @@ import { Hono, type Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { FlowSchema, LayoutSchema, formatIssues, slugify, type Flow, type Layout } from '../core/schema.js';
-import { FlowtrackError, type Store } from '../core/store.js';
+import { FlowtrackError, normalizeFolder, type Store } from '../core/store.js';
 import { checkFlow, fillHashes, relinkFlow, splitLines, type FlowCheck } from '../core/staleness.js';
 import { allTables, uniqueId, type TableUsage } from '../core/query.js';
 
 export interface FlowEntry {
   flow: Flow;
+  /** Folder under `.flowtrack/flows/` ("" = top level). */
+  folder: string;
   layout: Layout;
   check: FlowCheck;
 }
@@ -17,6 +19,8 @@ export interface FlowEntry {
 export interface AppState {
   project: { name: string; root: string; editor: string };
   flows: FlowEntry[];
+  /** Every flow folder (also empty ones), e.g. ["admin", "admin/books"]. */
+  folders: string[];
   errors: { file: string; messages: string[] }[];
   tables: TableUsage[];
 }
@@ -63,11 +67,12 @@ export function createApp(opts: AppOptions) {
   });
 
   const state = (): AppState => {
-    const { flows, errors } = store.loadFlows();
+    const { flows, errors, folderOf, folders } = store.loadFlows();
     const cfg = store.loadConfig();
     return {
       project: { name: cfg.name ?? store.root.split(/[\\/]/).pop() ?? '', root: store.root, editor: cfg.editor ?? '' },
-      flows: flows.map((flow) => ({ flow, layout: store.loadLayout(flow.id), check: checkFlow(store, flow) })),
+      flows: flows.map((flow) => ({ flow, folder: folderOf[flow.id] ?? '', layout: store.loadLayout(flow.id), check: checkFlow(store, flow) })),
+      folders,
       errors,
       tables: allTables(flows),
     };
@@ -84,12 +89,12 @@ export function createApp(opts: AppOptions) {
   app.get('/api/state', (c) => c.json(state()));
 
   app.post('/api/flows', async (c) => {
-    const { title, id } = await body<{ title?: string; id?: string }>(c);
+    const { title, id, folder } = await body<{ title?: string; id?: string; folder?: string }>(c);
     if (!title?.trim()) throw new FlowtrackError('title is required');
     const taken = store.loadFlows().flows.map((f) => f.id);
     const newId = id ? id : uniqueId(slugify(title), taken);
     if (store.hasFlow(newId)) throw new FlowtrackError(`flow "${newId}" already exists`);
-    store.saveFlow({ id: newId, title: title.trim(), nodes: [{ id: 'start', kind: 'start', label: 'Start' }] });
+    store.saveFlow({ id: newId, title: title.trim(), nodes: [{ id: 'start', kind: 'start', label: 'Start' }] }, normalizeFolder(folder));
     notify();
     return c.json({ id: newId });
   });
@@ -111,6 +116,43 @@ export function createApp(opts: AppOptions) {
     notify();
     return c.json({ ok: true });
   });
+
+  app.post('/api/flows/:id/move', async (c) => {
+    const { folder } = await body<{ folder?: string }>(c);
+    store.moveFlow(c.req.param('id'), folder ?? '');
+    notify();
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/folders', async (c) => {
+    const { path } = await body<{ path?: string }>(c);
+    const created = store.createFolder(path ?? '');
+    notify();
+    return c.json({ path: created });
+  });
+
+  app.post('/api/folders/rename', async (c) => {
+    const { from, to } = await body<{ from?: string; to?: string }>(c);
+    const path = store.renameFolder(from ?? '', to ?? '');
+    notify();
+    return c.json({ path });
+  });
+
+  app.delete('/api/folders', (c) => {
+    store.deleteFolder(c.req.query('path') ?? '');
+    notify();
+    return c.json({ ok: true });
+  });
+
+  app.put('/api/config', async (c) => {
+    const { name, editor } = await body<{ name?: string; editor?: string }>(c);
+    const cfg = store.saveConfig({ name, editor });
+    notify();
+    return c.json(cfg);
+  });
+
+  /** Repo files for the code-link picker. */
+  app.get('/api/files', (c) => c.json({ files: store.listRepoFiles() }));
 
   app.put('/api/flows/:id/layout', async (c) => {
     const id = c.req.param('id');
@@ -143,8 +185,10 @@ export function createApp(opts: AppOptions) {
     const ctx = Number(c.req.query('context') ?? 12);
     const start = Math.max(1, Number(c.req.query('start') ?? 1));
     const end = Math.max(start, Number(c.req.query('end') ?? start));
-    const from = Math.max(1, start - ctx);
-    const to = Math.min(lines.length, end + ctx);
+    // full=1: the whole file (capped), for picking lines.
+    const full = c.req.query('full') === '1';
+    const from = full ? 1 : Math.max(1, start - ctx);
+    const to = full ? Math.min(lines.length, 20000) : Math.min(lines.length, end + ctx);
     return c.json({ path, lang: langOf(path), total: lines.length, from, to, text: lines.slice(from - 1, to).join('\n') });
   });
 

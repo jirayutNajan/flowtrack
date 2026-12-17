@@ -83,6 +83,18 @@ describe('cli', () => {
     expect((await run(['validate'], s.root)).code).toBe(0);
   });
 
+  it('attach to an affected table, and affected --file finds it', async () => {
+    const s = demoCopy();
+    const att = await run(['attach', 'create-project', 'table:project', 'src/db/schema.sql:1-3'], s.root);
+    expect(att.code).toBe(0);
+    expect(s.loadFlow('create-project').affects.tables[0]).toMatchObject({ name: 'project', code: [{ file: 'src/db/schema.sql', lines: [1, 3] }] });
+    const aff = (await run(['affected', '--file', 'src/db/schema.sql', '--json'], s.root)).json();
+    expect(aff.byFile[0].hits.some((h: { table?: string }) => h.table === 'project')).toBe(true);
+    expect((await run(['show', 'create-project'], s.root)).out).toContain('project code: src/db/schema.sql:1-3  [ok]');
+    expect((await run(['attach', 'create-project', 'table:nope', 'src/db/schema.sql:1-3'], s.root)).code).toBe(2);
+    expect((await run(['check'], s.root)).code).toBe(0);
+  });
+
   it('attach validates its input', async () => {
     const s = demoCopy();
     expect((await run(['attach', 'issue-receipt', 'nope', 'src/db/schema.sql:1-2'], s.root)).code).toBe(2);

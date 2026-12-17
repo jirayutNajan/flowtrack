@@ -15,6 +15,12 @@ body {
   @apply bg-zinc-100 text-zinc-900 antialiased;
 }
 
+body.resizing,
+body.resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
 /* Code preview (shiki output) */
 .code-preview pre {
   margin: 0;
@@ -67,4 +73,9 @@ body {
 .react-flow__node.selected .react-flow__handle,
 .react-flow.connecting .react-flow__handle {
   opacity: 1;
+}
+
+/* Arrow labels and the "move this arrow" knob sit above (selected) arrows and their end handles. */
+.react-flow__edgelabel-renderer {
+  z-index: 1002;
 }

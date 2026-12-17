@@ -1,9 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ReactFlowProvider } from '@xyflow/react';
-import { api, ApiError, type AppState, type Flow, type FlowNode, type Layout, type NodeKind } from './api';
+import { ReactFlowProvider, type Viewport } from '@xyflow/react';
+import { api, ApiError, type AppState, type EdgeLayout, type Flow, type FlowNode, type Layout, type NodeKind } from './api';
+import { EditorGroupView } from './components/EditorGroup';
+import { Explorer } from './components/Explorer';
+import { FindView } from './components/FindView';
 import { FlowCanvas, type Selection } from './components/FlowCanvas';
+import { FlowDetails } from './components/FlowDetails';
 import { Inspector } from './components/Inspector';
-import { Sidebar } from './components/Sidebar';
+import { QuickOpen } from './components/QuickOpen';
+import { SettingsView } from './components/SettingsView';
+import { Icon, Sash, type MenuItem } from './components/ui';
+import { edgeKey, normalizeLayout } from './layout';
+import {
+  DEFAULT_WORKBENCH,
+  activeFlow,
+  closeTab,
+  loadWorkbench,
+  moveTab,
+  openTab,
+  saveWorkbench,
+  splitTo,
+  syncTabs,
+  type ViewId,
+  type Workbench,
+} from './workbench';
 
 const DEFAULT_LABEL: Record<NodeKind, string> = {
   start: 'Start',
@@ -15,6 +35,7 @@ const DEFAULT_LABEL: Record<NodeKind, string> = {
 };
 
 const currentHash = () => decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /** Drop edges/parents that point at nodes that no longer exist. */
 function tidy(flow: Flow): Flow {
@@ -27,15 +48,28 @@ function tidy(flow: Flow): Flow {
   };
 }
 
+const VIEWS: { id: ViewId; icon: 'details' | 'files' | 'search'; title: string }[] = [
+  { id: 'details', icon: 'details', title: 'Flow — details of the open flow' },
+  { id: 'explorer', icon: 'files', title: 'Flows — all flows and folders' },
+  { id: 'find', icon: 'search', title: 'Find — search, flows by table' },
+];
+
 export function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [currentId, setCurrentId] = useState(currentHash());
-  const [selection, setSelection] = useState<Selection>(null);
   const [toast, setToast] = useState<{ msg: string; kind: 'error' | 'info' } | null>(null);
+  const [wb, setWb] = useState<Workbench>(DEFAULT_WORKBENCH);
+  const [wbKey, setWbKey] = useState<string | null>(null);
+  const [selections, setSelections] = useState<Record<string, Selection>>({});
+  const [findTable, setFindTable] = useState('');
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [newFlowSignal, setNewFlowSignal] = useState(0);
+  const viewports = useRef(new Map<string, Viewport>());
 
   const stateRef = useRef(state);
   stateRef.current = state;
+  const wbRef = useRef(wb);
+  wbRef.current = wb;
   const pending = useRef(0);
   const reloadWanted = useRef(false);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -101,31 +135,96 @@ export function App() {
     };
   }, [load]);
 
+  // ---------------------------------------------------------------- workbench (tabs, panels)
+
+  // Restore the workbench for this project once we know which project it is.
+  useEffect(() => {
+    if (!state || wbKey) return;
+    const key = `flowtrack:workbench:${state.project.root}`;
+    const exists = (id: string) => state.flows.some((f) => f.flow.id === id);
+    let w = syncTabs(loadWorkbench(key), exists);
+    const fromHash = currentHash();
+    const showing = w.groups.findIndex((g) => g.active === fromHash);
+    if (fromHash && showing >= 0) w = { ...w, focused: showing };
+    else if (fromHash && exists(fromHash)) w = openTab(w, fromHash);
+    else if (!w.groups.some((g) => g.tabs.length) && state.flows[0]) w = openTab(w, state.flows[0].flow.id);
+    setWb(w);
+    setWbKey(key);
+  }, [state, wbKey]);
+
+  useEffect(() => {
+    if (wbKey) saveWorkbench(wbKey, wb);
+  }, [wb, wbKey]);
+
+  // Close tabs of flows that were deleted (by the UI or an agent).
+  const flowIds = state?.flows.map((f) => f.flow.id).join('\n') ?? '';
+  useEffect(() => {
+    if (!wbKey) return;
+    const ids = new Set(flowIds.split('\n'));
+    setWb((w) => syncTabs(w, (id) => ids.has(id)));
+  }, [flowIds, wbKey]);
+
+  const active = activeFlow(wb);
+  const entry = state?.flows.find((f) => f.flow.id === active);
+
+  // Keep the URL (#/flow-id) in step with the focused tab, and open flows from the URL.
+  useEffect(() => {
+    if (!wbKey) return;
+    const want = active ? `#/${encodeURIComponent(active)}` : '';
+    if (location.hash !== want) history.replaceState(null, '', want || location.pathname);
+  }, [active, wbKey]);
   useEffect(() => {
     const onHash = () => {
-      setCurrentId(currentHash());
-      setSelection(null);
+      const id = currentHash();
+      if (id && stateRef.current?.flows.some((f) => f.flow.id === id)) setWb((w) => openTab(w, id));
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  const navigate = useCallback((id: string) => {
-    location.hash = `/${encodeURIComponent(id)}`;
-  }, []);
+  const patchWb = useCallback((p: Partial<Workbench>) => setWb((w) => ({ ...w, ...p })), []);
 
-  const entry = state?.flows.find((f) => f.flow.id === currentId) ?? state?.flows[0];
-  const flowId = entry?.flow.id;
+  const selectionOf = (id: string | null | undefined): Selection => (id ? (selections[id] ?? null) : null);
+  const setSelection = useCallback((flowId: string, s: Selection) => setSelections((cur) => (cur[flowId] === s ? cur : { ...cur, [flowId]: s })), []);
 
+  // Drop a selection that no longer exists (e.g. node deleted by an agent).
   useEffect(() => {
-    // Drop a selection that no longer exists (e.g. node deleted by an agent).
-    if (!entry || !selection) return;
-    if (selection.type === 'node' && !entry.flow.nodes.some((n) => n.id === selection.id)) setSelection(null);
-    if (selection.type === 'edge' && !entry.flow.edges[selection.index]) setSelection(null);
-  }, [entry, selection]);
+    if (!state) return;
+    setSelections((cur) => {
+      let changed = false;
+      const next = { ...cur };
+      for (const [id, s] of Object.entries(cur)) {
+        const f = state.flows.find((x) => x.flow.id === id)?.flow;
+        const ok =
+          !!f &&
+          (!s ||
+            (s.type === 'node' && f.nodes.some((n) => n.id === s.id)) ||
+            (s.type === 'edge' && !!f.edges[s.index]) ||
+            (s.type === 'table' && f.affects.tables.some((t) => t.name === s.name)));
+        if (!ok) {
+          next[id] = null;
+          changed = true;
+        }
+      }
+      return changed ? next : cur;
+    });
+  }, [state]);
+
+  const openFlow = useCallback(
+    (id: string, opts: { side?: boolean; sel?: Selection } = {}) => {
+      setWb((w) => (opts.side ? splitTo(w, id, -1, w.focused, 'right') : openTab(w, id)));
+      if (opts.sel !== undefined) {
+        setSelection(id, opts.sel);
+        if (opts.sel) patchWb({ inspectorOpen: true });
+      }
+    },
+    [setSelection, patchWb],
+  );
+
+  // ---------------------------------------------------------------- saving
 
   const updateFlow = useCallback(
-    (fn: (f: Flow) => Flow) => {
+    (flowId: string, fn: (f: Flow) => Flow) => {
       const s = stateRef.current;
       const e = s?.flows.find((f) => f.flow.id === flowId);
       if (!s || !e) return;
@@ -138,85 +237,158 @@ export function App() {
         setState((cur) => cur && { ...cur, flows: cur.flows.map((x) => (x.flow.id === res.flow.id ? { ...x, flow: res.flow, check: res.check } : x)) });
       });
     },
-    [flowId, enqueue],
+    [enqueue],
   );
 
   const saveLayout = useCallback(
-    (layout: Layout) => {
-      if (!flowId) return;
-      setState((cur) => cur && { ...cur, flows: cur.flows.map((x) => (x.flow.id === flowId ? { ...x, layout } : x)) });
-      void enqueue(() => api.saveLayout(flowId, layout));
+    (flowId: string, layout: Layout) => {
+      const l = normalizeLayout(layout);
+      const s = stateRef.current;
+      if (s) {
+        const nextState = { ...s, flows: s.flows.map((x) => (x.flow.id === flowId ? { ...x, layout: l } : x)) };
+        stateRef.current = nextState;
+        setState(nextState);
+      }
+      void enqueue(() => api.saveLayout(flowId, l));
     },
-    [flowId, enqueue],
+    [enqueue],
   );
 
-  const addNode = (kind: NodeKind, position: { x: number; y: number }, current: Layout) => {
-    if (!entry) return;
-    const ids = new Set(entry.flow.nodes.map((n) => n.id));
-    let i = 1;
-    while (ids.has(`${kind}-${i}`)) i++;
-    const id = `${kind}-${i}`;
-    const selectedGroup = selection?.type === 'node' && entry.flow.nodes.find((n) => n.id === selection.id && n.kind === 'group');
-    const node: FlowNode = { id, kind, label: DEFAULT_LABEL[kind], ...(selectedGroup && kind !== 'group' ? { parent: selectedGroup.id } : {}) };
-    const pos = node.parent ? { x: 24 + Math.round(Math.random() * 40), y: 50 } : position;
-    const box = kind === 'group' ? { ...pos, width: 300, height: 180 } : pos;
-    updateFlow((f) => ({ ...f, nodes: [...f.nodes, node] }));
-    saveLayout({ nodes: { ...current.nodes, [id]: box } });
-    setSelection({ type: 'node', id });
-  };
-
-  const deleteElements = (nodeIds: string[], edgeIndexes: number[]) => {
-    if (!nodeIds.length && !edgeIndexes.length) return;
-    const drop = new Set(nodeIds);
-    const dropEdges = new Set(edgeIndexes);
-    updateFlow((f) => ({
-      ...f,
-      nodes: f.nodes.filter((n) => !drop.has(n.id)),
-      edges: f.edges.filter((e, i) => !dropEdges.has(i) && !drop.has(e.from) && !drop.has(e.to)),
-    }));
-    setSelection(null);
-  };
-
-  const createFlow = async () => {
-    const title = prompt('Flow title (e.g. "Issue receipt")');
-    if (!title?.trim()) return;
-    try {
-      const { id } = await api.createFlow(title.trim());
-      await load();
-      navigate(id);
-    } catch (e) {
-      showError((e as Error).message);
-    }
-  };
-
-  const deleteFlow = async () => {
-    if (!entry || !confirm(`Delete flow "${entry.flow.title}"? This removes .flowtrack/flows/${entry.flow.id}.yaml`)) return;
-    await enqueue(() => api.deleteFlow(entry.flow.id));
-    await load();
-    navigate('');
-  };
-
-  const renameFlow = (newId: string) => {
-    if (!entry) return;
-    const oldId = entry.flow.id;
-    void enqueue(async () => {
-      await api.saveFlow(oldId, { ...entry.flow, id: newId });
-      navigate(newId);
-    }).then(() => load());
-  };
-
-  const relink = () => {
-    if (!flowId) return;
+  const relink = (flowId: string) => {
     void enqueue(async () => {
       const { changes } = await api.relink(flowId);
       showInfo(changes.length ? `Relinked ${changes.length} code link(s)` : 'Nothing to relink');
     }).then(() => load());
   };
 
-  const autoLayout = () => {
-    if (!flowId) return;
-    void enqueue(() => api.clearLayout(flowId)).then(() => load());
+  const createFlow = (title: string, folder = '') => {
+    void enqueue(async () => {
+      const { id } = await api.createFlow(title, folder);
+      await load();
+      openFlow(id);
+    });
   };
+  const newFlow = () => {
+    patchWb({ view: 'explorer', sidebarOpen: true });
+    setNewFlowSignal((n) => n + 1);
+  };
+
+  const deleteFlow = (id: string) => {
+    const e = stateRef.current?.flows.find((f) => f.flow.id === id);
+    if (!e || !confirm(`Delete flow "${e.flow.title}"? This removes .flowtrack/flows/${e.folder ? `${e.folder}/` : ''}${id}.yaml`)) return;
+    void enqueue(() => api.deleteFlow(id)).then(() => load());
+  };
+
+  const changeFlowId = (oldId: string) => {
+    const e = stateRef.current?.flows.find((f) => f.flow.id === oldId);
+    const newId = e && prompt('New flow id (also the file name). Lowercase letters, digits, "-" or "_".', oldId)?.trim();
+    if (!e || !newId || newId === oldId) return;
+    void enqueue(async () => {
+      await api.saveFlow(oldId, { ...e.flow, id: newId });
+      setWb((w) => syncTabs(w, () => true, { [oldId]: newId }));
+      setSelections((cur) => ({ ...cur, [newId]: cur[oldId] ?? null }));
+    }).then(() => load());
+  };
+
+  const run = (job: () => Promise<unknown>) => void enqueue(job).then(() => load());
+
+  const flowMenu = (id: string): (MenuItem | 'sep')[] => {
+    const e = state?.flows.find((f) => f.flow.id === id);
+    return [
+      { label: 'Change id (file name)…', onClick: () => changeFlowId(id), testId: 'menu-change-id' },
+      ...(e?.folder ? [{ label: 'Move to top level', onClick: () => run(() => api.moveFlow(id, '')) }] : []),
+      'sep' as const,
+      { label: 'Delete flow…', danger: true, onClick: () => deleteFlow(id), testId: 'menu-delete-flow' },
+    ];
+  };
+
+  // ---------------------------------------------------------------- canvas callbacks (per flow)
+
+  const addNode = (flowId: string, kind: NodeKind, position: { x: number; y: number }, current: Layout, parent?: string) => {
+    const e = stateRef.current?.flows.find((f) => f.flow.id === flowId);
+    if (!e) return;
+    const ids = new Set(e.flow.nodes.map((n) => n.id));
+    let i = 1;
+    while (ids.has(`${kind}-${i}`)) i++;
+    const id = `${kind}-${i}`;
+    const node: FlowNode = { id, kind, label: DEFAULT_LABEL[kind], ...(parent ? { parent } : {}) };
+    const box = kind === 'group' ? { ...position, width: 300, height: 180 } : position;
+    updateFlow(flowId, (f) => ({ ...f, nodes: [...f.nodes, node] }));
+    saveLayout(flowId, { ...current, nodes: { ...current.nodes, [id]: box } });
+    setSelection(flowId, { type: 'node', id });
+  };
+
+  const deleteElements = (flowId: string, nodeIds: string[], edgeIndexes: number[]) => {
+    if (!nodeIds.length && !edgeIndexes.length) return;
+    const drop = new Set(nodeIds);
+    const dropEdges = new Set(edgeIndexes);
+    updateFlow(flowId, (f) => ({
+      ...f,
+      nodes: f.nodes.filter((n) => !drop.has(n.id)),
+      edges: f.edges.filter((e, i) => !dropEdges.has(i) && !drop.has(e.from) && !drop.has(e.to)),
+    }));
+    setSelection(flowId, null);
+  };
+
+  const renameNode = (flowId: string, oldId: string, id: string) => {
+    const e = stateRef.current?.flows.find((f) => f.flow.id === flowId);
+    if (!e) return;
+    const swap = (x: string) => (x === oldId ? id : x);
+    const nodes = Object.fromEntries(Object.entries(e.layout.nodes).map(([k, v]) => [swap(k), v]));
+    const edges = Object.fromEntries(
+      Object.entries(e.layout.edges ?? {}).map(([k, v]) => {
+        const [from, to] = k.split('->');
+        return [edgeKey({ from: swap(from!), to: swap(to!) }), v];
+      }),
+    );
+    updateFlow(flowId, (f) => ({
+      ...f,
+      nodes: f.nodes.map((n) => ({ ...n, id: swap(n.id), parent: n.parent && swap(n.parent) })),
+      edges: f.edges.map((x) => ({ ...x, from: swap(x.from), to: swap(x.to) })),
+    }));
+    saveLayout(flowId, { nodes, edges });
+    setSelection(flowId, { type: 'node', id });
+  };
+
+  const setEdgeLayout = (flowId: string, index: number, patch: EdgeLayout | null) => {
+    const e = stateRef.current?.flows.find((f) => f.flow.id === flowId);
+    const edge = e?.flow.edges[index];
+    if (!e || !edge) return;
+    const edges = { ...e.layout.edges };
+    if (patch) edges[edgeKey(edge)] = patch;
+    else delete edges[edgeKey(edge)];
+    saveLayout(flowId, { ...e.layout, edges });
+  };
+
+  // ---------------------------------------------------------------- keyboard
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const k = e.key.toLowerCase();
+      if (k === 'b' && e.altKey) {
+        e.preventDefault();
+        setWb((w) => ({ ...w, inspectorOpen: !w.inspectorOpen }));
+      } else if (k === 'b' || e.code === 'KeyB') {
+        e.preventDefault();
+        setWb((w) => ({ ...w, sidebarOpen: !w.sidebarOpen }));
+      } else if (k === 'p' && !e.shiftKey) {
+        e.preventDefault();
+        setQuickOpen(true);
+      } else if (e.key === '\\') {
+        e.preventDefault();
+        setWb((w) => {
+          const id = activeFlow(w);
+          return id ? splitTo(w, id, -1, w.focused, 'right') : w;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // ---------------------------------------------------------------- render
 
   if (loadError && !state) {
     return (
@@ -231,38 +403,99 @@ export function App() {
   }
   if (!state) return <div className="grid h-full place-items-center text-sm text-zinc-500">Loading…</div>;
 
+  const outdated = state.flows.reduce((n, f) => n + f.check.outdated, 0);
+  const findTableNow = (t: string) => {
+    setFindTable(t);
+    patchWb({ view: 'find', sidebarOpen: true });
+  };
+  const activity = (id: ViewId) => setWb((w) => (w.view === id && w.sidebarOpen ? { ...w, sidebarOpen: false } : { ...w, view: id, sidebarOpen: true }));
+  const rev = wb.sidebarRight;
+
+  const sidebar = (
+    <aside className="flex h-full shrink-0 flex-col overflow-hidden border-zinc-200 bg-zinc-50" style={{ width: wb.sidebarWidth, [rev ? 'borderLeftWidth' : 'borderRightWidth']: 1 }} data-testid="side-bar">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {wb.view === 'details' &&
+          (entry ? (
+            <FlowDetails
+              state={state}
+              entry={entry}
+              selection={selectionOf(active)}
+              updateFlow={(fn) => updateFlow(entry.flow.id, fn)}
+              onOpenFlow={(id) => openFlow(id)}
+              onSelect={(s) => {
+                setSelection(entry.flow.id, s);
+                patchWb({ inspectorOpen: true });
+              }}
+              onFindTable={findTableNow}
+              flowMenu={flowMenu}
+            />
+          ) : (
+            <p className="p-4 text-sm text-zinc-500">No flow open. Pick one in the Flows view.</p>
+          ))}
+        {wb.view === 'explorer' && (
+          <Explorer
+            key={newFlowSignal ? `new-${newFlowSignal}` : 'explorer'}
+            state={state}
+            activeId={active}
+            collapsed={wb.collapsed}
+            startNewFlow={newFlowSignal > 0}
+            onToggle={(f) => setWb((w) => ({ ...w, collapsed: w.collapsed.includes(f) ? w.collapsed.filter((x) => x !== f) : [...w.collapsed, f] }))}
+            onCollapseAll={() => patchWb({ collapsed: [...state.folders] })}
+            onOpen={(id, side) => openFlow(id, { side })}
+            onCreateFlow={createFlow}
+            onCreateFolder={(p) => run(() => api.createFolder(p))}
+            onRenameFolder={(from, to) => run(() => api.renameFolder(from, to))}
+            onDeleteFolder={(p) => confirm(`Delete folder "${p}"? Its flows move to the parent folder.`) && run(() => api.deleteFolder(p))}
+            onMoveFlow={(id, folder) => run(() => api.moveFlow(id, folder))}
+            onRenameTitle={(id, title) => updateFlow(id, (f) => ({ ...f, title }))}
+            flowMenu={flowMenu}
+          />
+        )}
+        {wb.view === 'find' && <FindView state={state} table={findTable} onTable={setFindTable} onOpen={(id, sel) => openFlow(id, { sel: sel ?? null })} />}
+        {wb.view === 'settings' && (
+          <SettingsView
+            state={state}
+            onSaveConfig={(cfg) => run(() => api.saveConfig(cfg))}
+            sidebarRight={wb.sidebarRight}
+            onSidebarRight={(r) => patchWb({ sidebarRight: r })}
+            onResetLayout={() => setWb({ ...DEFAULT_WORKBENCH, groups: active ? [{ tabs: [active], active }] : DEFAULT_WORKBENCH.groups, view: 'settings' })}
+          />
+        )}
+      </div>
+    </aside>
+  );
+
   return (
     <div className="flex h-full flex-col">
-      <header className="flex h-11 shrink-0 items-stretch border-b border-zinc-200 bg-white">
-        <div className="flex items-center gap-2 border-r border-zinc-200 px-4" title={state.project.root}>
-          <span className="font-semibold text-blue-600">flowtrack</span>
-          <span className="text-sm text-zinc-500">{state.project.name}</span>
-        </div>
-        <nav className="flex min-w-0 flex-1 items-stretch overflow-x-auto" data-testid="tabs">
-          {state.flows.map((e) => {
-            const active = e.flow.id === flowId;
-            return (
-              <button
-                key={e.flow.id}
-                onClick={() => navigate(e.flow.id)}
-                className={`flex shrink-0 items-center gap-2 border-r border-zinc-200 px-4 text-sm ${
-                  active ? 'bg-zinc-100 font-semibold text-zinc-900 shadow-[inset_0_-2px_0_#2563eb]' : 'text-zinc-600 hover:bg-zinc-50'
-                }`}
-                data-testid={`tab-${e.flow.id}`}
-              >
-                {e.flow.title}
-                {e.check.outdated > 0 && (
-                  <span className="rounded-full bg-red-100 px-1.5 text-[10px] font-bold text-red-700" title={`${e.check.outdated} outdated code link(s)`} data-testid="tab-outdated">
-                    {e.check.outdated}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-          <button className="shrink-0 px-4 text-sm text-zinc-500 hover:bg-zinc-50 hover:text-blue-600" onClick={createFlow} data-testid="new-flow" title="New flow">
-            + New flow
-          </button>
-        </nav>
+      <header className="flex h-9 shrink-0 items-center gap-2 border-b border-zinc-200 bg-white px-3 text-sm">
+        <span className="font-semibold text-blue-600">flowtrack</span>
+        <span className="truncate text-zinc-500" title={state.project.root}>
+          {state.project.name}
+        </span>
+        <button
+          className="mx-auto flex w-[min(420px,40vw)] items-center gap-2 rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs text-zinc-500 hover:border-zinc-300"
+          onClick={() => setQuickOpen(true)}
+          data-testid="quick-open-button"
+        >
+          <Icon name="search" className="h-3.5 w-3.5" />
+          Go to flow… <span className="ml-auto font-mono text-[10px]">⌘P</span>
+        </button>
+        <button
+          className={`rounded p-1 hover:bg-zinc-100 ${wb.sidebarOpen ? 'text-zinc-700' : 'text-zinc-400'}`}
+          title="Toggle side bar (⌘/Ctrl+B)"
+          onClick={() => patchWb({ sidebarOpen: !wb.sidebarOpen })}
+          data-testid="toggle-sidebar"
+        >
+          <Icon name={rev ? 'panelRight' : 'panelLeft'} className="h-4 w-4" />
+        </button>
+        <button
+          className={`rounded p-1 hover:bg-zinc-100 ${wb.inspectorOpen ? 'text-zinc-700' : 'text-zinc-400'}`}
+          title="Toggle details panel (⌘/Ctrl+Alt+B)"
+          onClick={() => patchWb({ inspectorOpen: !wb.inspectorOpen })}
+          data-testid="toggle-inspector"
+        >
+          <Icon name={rev ? 'panelLeft' : 'panelRight'} className="h-4 w-4" />
+        </button>
       </header>
 
       {state.errors.length > 0 && (
@@ -275,44 +508,149 @@ export function App() {
         </div>
       )}
 
-      {entry ? (
-        <div className="flex min-h-0 flex-1">
-          <Sidebar state={state} entry={entry} updateFlow={updateFlow} onNavigate={navigate} onDelete={deleteFlow} onRename={renameFlow} />
-          <main className="min-w-0 flex-1">
-            <ReactFlowProvider key={entry.flow.id}>
-              <FlowCanvas
+      <div className={`flex min-h-0 flex-1 ${rev ? 'flex-row-reverse' : ''}`}>
+        <nav className="flex w-12 shrink-0 flex-col items-center gap-1 bg-zinc-800 py-2 text-zinc-400" data-testid="activity-bar">
+          {VIEWS.map((v) => {
+            const on = wb.view === v.id && wb.sidebarOpen;
+            return (
+              <button
+                key={v.id}
+                className={`relative grid h-10 w-12 place-items-center hover:text-white ${on ? 'text-white' : ''}`}
+                title={v.title}
+                aria-label={v.title}
+                aria-pressed={on}
+                onClick={() => activity(v.id)}
+                data-testid={`activity-${v.id}`}
+              >
+                {on && <span className={`absolute inset-y-1 w-0.5 bg-white ${rev ? 'right-0' : 'left-0'}`} />}
+                <Icon name={v.icon} className="h-6 w-6" />
+                {v.id === 'explorer' && outdated > 0 && (
+                  <span className="absolute right-1.5 top-1 rounded-full bg-red-500 px-1 text-[9px] font-bold leading-3 text-white">{outdated}</span>
+                )}
+              </button>
+            );
+          })}
+          <span className="flex-1" />
+          <button
+            className={`grid h-10 w-12 place-items-center hover:text-white ${wb.view === 'settings' && wb.sidebarOpen ? 'text-white' : ''}`}
+            title="Settings"
+            aria-label="Settings"
+            onClick={() => activity('settings')}
+            data-testid="activity-settings"
+          >
+            <Icon name="gear" className="h-6 w-6" />
+          </button>
+        </nav>
+
+        {wb.sidebarOpen && sidebar}
+        {wb.sidebarOpen && (
+          <Sash
+            onResize={(dx) => setWb((w) => ({ ...w, sidebarWidth: clamp(w.sidebarWidth + (rev ? -dx : dx), 200, 640) }))}
+            onReset={() => patchWb({ sidebarWidth: DEFAULT_WORKBENCH.sidebarWidth })}
+            testId="sash-sidebar"
+          />
+        )}
+
+        <main className="flex min-w-0 flex-1 bg-white">
+          {wb.groups.map((g, gi) => {
+            const ge = g.active ? state.flows.find((f) => f.flow.id === g.active) : undefined;
+            const fid = ge?.flow.id;
+            return (
+              <EditorGroupView
+                key={gi}
+                index={gi}
+                group={g}
+                focused={gi === wb.focused}
+                state={state}
+                onFocus={() => wbRef.current.focused !== gi && patchWb({ focused: gi })}
+                onActivate={(id) => setWb((w) => openTab(w, id, gi))}
+                onClose={(id) => setWb((w) => closeTab(w, gi, id))}
+                onMoveTab={(d, at) => setWb((w) => moveTab(w, d.id, d.group, gi, at))}
+                onSplitDrop={(d, side) => setWb((w) => splitTo(w, d.id, d.group, gi, side))}
+                onSplit={() => g.active && setWb((w) => splitTo(w, g.active!, -1, gi, 'right'))}
+                onNewFlow={newFlow}
+              >
+                {ge && fid && (
+                  <ReactFlowProvider key={fid}>
+                    <FlowCanvas
+                      entry={ge}
+                      focused={gi === wb.focused}
+                      selection={selectionOf(fid)}
+                      onSelect={(s) => setSelection(fid, s)}
+                      onConnect={(from, to) => updateFlow(fid, (f) => (f.edges.some((e) => e.from === from && e.to === to) ? f : { ...f, edges: [...f.edges, { from, to }] }))}
+                      onReconnect={(index, from, to, layout) => {
+                        updateFlow(fid, (f) => ({
+                          ...f,
+                          edges: f.edges.flatMap((e, i) => (i !== index ? [e] : f.edges.some((x, j) => j !== i && x.from === from && x.to === to) ? [] : [{ ...e, from, to }])),
+                        }));
+                        saveLayout(fid, layout);
+                      }}
+                      onDelete={(ns, es) => deleteElements(fid, ns, es)}
+                      onLayoutChange={(l) => saveLayout(fid, l)}
+                      onReparent={(nodeId, parent, layout) => {
+                        updateFlow(fid, (f) => ({ ...f, nodes: f.nodes.map((n) => (n.id === nodeId ? { ...n, parent } : n)) }));
+                        saveLayout(fid, layout);
+                      }}
+                      onAdd={(kind, pos, layout, parent) => addNode(fid, kind, pos, layout, parent)}
+                      viewport={viewports.current.get(fid)}
+                      onViewport={(v) => viewports.current.set(fid, v)}
+                    />
+                  </ReactFlowProvider>
+                )}
+              </EditorGroupView>
+            );
+          })}
+        </main>
+
+        {wb.inspectorOpen && entry && (
+          <>
+            <Sash
+              onResize={(dx) => setWb((w) => ({ ...w, inspectorWidth: clamp(w.inspectorWidth + (rev ? dx : -dx), 260, 900) }))}
+              onReset={() => patchWb({ inspectorWidth: DEFAULT_WORKBENCH.inspectorWidth })}
+              testId="sash-inspector"
+            />
+            <aside className="h-full shrink-0 border-zinc-200 bg-white" style={{ width: wb.inspectorWidth, [rev ? 'borderRightWidth' : 'borderLeftWidth']: 1 }}>
+              <Inspector
+                state={state}
                 entry={entry}
-                selection={selection}
-                onSelect={setSelection}
-                onConnect={(from, to) =>
-                  updateFlow((f) => (f.edges.some((e) => e.from === from && e.to === to) ? f : { ...f, edges: [...f.edges, { from, to }] }))
-                }
-                onDelete={deleteElements}
-                onLayoutChange={saveLayout}
-                onAdd={addNode}
-                onAutoLayout={autoLayout}
+                selection={selectionOf(entry.flow.id)}
+                onSelect={(s) => setSelection(entry.flow.id, s)}
+                updateFlow={(fn) => updateFlow(entry.flow.id, fn)}
+                onRenameNode={(o, n) => renameNode(entry.flow.id, o, n)}
+                onEdgeLayout={(i, p) => setEdgeLayout(entry.flow.id, i, p)}
+                onRelink={() => relink(entry.flow.id)}
+                onError={showError}
+                onOpenFlow={(id, sel) => openFlow(id, { sel: sel ?? null })}
+                onFindTable={findTableNow}
               />
-            </ReactFlowProvider>
-          </main>
-          <Inspector entry={entry} selection={selection} onSelect={setSelection} updateFlow={updateFlow} onRelink={relink} onError={showError} />
-        </div>
-      ) : (
-        <div className="grid flex-1 place-items-center p-8 text-center">
-          <div className="max-w-md">
-            <h1 className="text-lg font-semibold">No flows yet</h1>
-            <p className="mt-2 text-sm text-zinc-600">
-              Create one here, or ask your AI agent: <em>"init this project in flowtrack"</em> (it uses the flowtrack skill).
-            </p>
-            <button className="mt-4 rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700" onClick={createFlow}>
-              + New flow
-            </button>
-          </div>
-        </div>
+            </aside>
+          </>
+        )}
+      </div>
+
+      <footer className="flex h-6 shrink-0 items-center gap-4 bg-blue-600 px-3 text-[11px] text-white" data-testid="status-bar">
+        <span>
+          {state.flows.length} flow{state.flows.length === 1 ? '' : 's'}
+        </span>
+        {outdated > 0 ? <span title="Code links whose code moved or changed">⚠ {outdated} outdated link(s)</span> : <span>✓ code links up to date</span>}
+        <span className="flex-1" />
+        <span title="Editor used by “Open in editor” (Settings)">editor: {state.project.editor || 'auto'}</span>
+      </footer>
+
+      {quickOpen && (
+        <QuickOpen
+          state={state}
+          onClose={() => setQuickOpen(false)}
+          onOpen={(id) => {
+            setQuickOpen(false);
+            openFlow(id);
+          }}
+        />
       )}
 
       {toast && (
         <div
-          className={`fixed bottom-4 left-1/2 z-50 max-w-lg -translate-x-1/2 rounded-lg px-4 py-2 text-sm shadow-lg ${toast.kind === 'error' ? 'bg-red-600 text-white' : 'bg-zinc-800 text-white'}`}
+          className={`fixed bottom-8 left-1/2 z-50 max-w-lg -translate-x-1/2 rounded-lg px-4 py-2 text-sm shadow-lg ${toast.kind === 'error' ? 'bg-red-600 text-white' : 'bg-zinc-800 text-white'}`}
           role="status"
           data-testid="toast"
         >

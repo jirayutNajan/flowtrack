@@ -3,6 +3,7 @@ import { watch } from 'chokidar';
 import type { Store } from '../core/store.js';
 import { packagePath } from '../core/paths.js';
 import { createApp } from './app.js';
+import { allRefs } from '../core/staleness.js';
 
 export interface Running {
   url: string;
@@ -21,8 +22,7 @@ export async function startServer(store: Store, port: number): Promise<Running> 
   const watcher = watch(store.dir, { ignoreInitial: true });
   const syncCodeFiles = () => {
     for (const flow of store.loadFlows().flows)
-      for (const node of flow.nodes)
-        for (const ref of node.code ?? []) {
+      for (const ref of allRefs(flow)) {
           try {
             const abs = store.resolveInRepo(ref.file);
             if (!watched.has(abs)) {
@@ -32,7 +32,7 @@ export async function startServer(store: Store, port: number): Promise<Running> 
           } catch {
             /* path outside repo: reported by check/validate */
           }
-        }
+      }
   };
   syncCodeFiles();
   watcher.on('all', (_event, path) => {

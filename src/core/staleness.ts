@@ -7,7 +7,10 @@ export type RefStatus = 'ok' | 'moved' | 'changed' | 'missing' | 'unhashed';
 export const OUTDATED: ReadonlySet<RefStatus> = new Set(['moved', 'changed', 'missing']);
 
 export interface RefCheck {
+  /** Block that owns the link, or "" for a link on an affected table (see `table`). */
   nodeId: string;
+  /** Set when the link belongs to `affects.tables[].code`. */
+  table?: string;
   index: number;
   ref: CodeRef;
   status: RefStatus;
@@ -98,6 +101,11 @@ export function checkFlow(store: Store, flow: Flow): FlowCheck {
       refs.push({ nodeId: node.id, index, ref, ...checkRef(store, ref) });
     });
   }
+  for (const t of flow.affects.tables) {
+    (t.code ?? []).forEach((ref, index) => {
+      refs.push({ nodeId: '', table: t.name, index, ref, ...checkRef(store, ref) });
+    });
+  }
   return { flowId: flow.id, refs, outdated: refs.filter((r) => OUTDATED.has(r.status)).length };
 }
 
@@ -107,46 +115,46 @@ export function checkFlow(store: Store, flow: Flow): FlowCheck {
  */
 export function relinkFlow(store: Store, flow: Flow): { flow: Flow; changes: string[] } {
   const changes: string[] = [];
-  const nodes = flow.nodes.map((node) => {
-    if (!node.code?.length) return node;
-    const code = node.code.map((ref) => {
+  const relink = (owner: string, code: CodeRef[]) =>
+    code.map((ref) => {
       const res = checkRef(store, ref);
       if (res.status === 'moved' && res.newLines) {
-        changes.push(`${node.id}: ${ref.file} ${ref.lines.join('-')} → ${res.newLines.join('-')}`);
+        changes.push(`${owner}: ${ref.file} ${ref.lines.join('-')} → ${res.newLines.join('-')}`);
         return { ...ref, lines: res.newLines };
       }
       if (res.status === 'unhashed') {
         const hash = hashRef(store, ref);
         if (hash) {
-          changes.push(`${node.id}: ${ref.file} ${ref.lines.join('-')} hashed`);
+          changes.push(`${owner}: ${ref.file} ${ref.lines.join('-')} hashed`);
           return { ...ref, hash };
         }
       }
       return ref;
     });
-    return { ...node, code };
-  });
-  return { flow: { ...flow, nodes }, changes };
+  const nodes = flow.nodes.map((node) => (node.code?.length ? { ...node, code: relink(node.id, node.code) } : node));
+  const tables = flow.affects.tables.map((t) => (t.code?.length ? { ...t, code: relink(`table ${t.name}`, t.code) } : t));
+  return { flow: { ...flow, nodes, affects: { ...flow.affects, tables } }, changes };
 }
 
 /** Fill in hashes for refs that have none (e.g. attached from the UI). */
 export function fillHashes(store: Store, flow: Flow): Flow {
+  const fill = (code: CodeRef[]) =>
+    code.map((c) => {
+      if (c.hash) return c;
+      try {
+        return { ...c, hash: hashRef(store, c) ?? undefined };
+      } catch {
+        return c;
+      }
+    });
   return {
     ...flow,
-    nodes: flow.nodes.map((n) =>
-      n.code?.some((c) => !c.hash)
-        ? {
-            ...n,
-            code: n.code.map((c) => {
-              if (c.hash) return c;
-              try {
-                return { ...c, hash: hashRef(store, c) ?? undefined };
-              } catch {
-                return c;
-              }
-            }),
-          }
-        : n,
-    ),
+    nodes: flow.nodes.map((n) => (n.code?.some((c) => !c.hash) ? { ...n, code: fill(n.code) } : n)),
+    affects: { ...flow.affects, tables: flow.affects.tables.map((t) => (t.code?.some((c) => !c.hash) ? { ...t, code: fill(t.code) } : t)) },
   };
+}
+
+/** Every code link in a flow (blocks and affected tables). */
+export function allRefs(flow: Flow): CodeRef[] {
+  return [...flow.nodes.flatMap((n) => n.code ?? []), ...flow.affects.tables.flatMap((t) => t.code ?? [])];
 }

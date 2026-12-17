@@ -5,7 +5,7 @@ import type { FlowCheck } from '../../src/core/staleness';
 
 export type { AppState, Flow, Layout, FlowCheck };
 export type { FlowEntry } from '../../src/server/app';
-export type { FlowNode, FlowEdge, CodeRef, NodeKind } from '../../src/core/schema';
+export type { FlowNode, FlowEdge, CodeRef, NodeKind, TableRef, EdgeLayout, Side } from '../../src/core/schema';
 export type { RefCheck, RefStatus } from '../../src/core/staleness';
 
 export class ApiError extends Error {
@@ -37,15 +37,24 @@ export interface FileSlice {
   text: string;
 }
 
+const enc = encodeURIComponent;
+
 export const api = {
   state: () => call<AppState>('GET', '/api/state'),
-  createFlow: (title: string) => call<{ id: string }>('POST', '/api/flows', { title }),
-  saveFlow: (id: string, flow: Flow) => call<{ flow: Flow; check: FlowCheck }>('PUT', `/api/flows/${encodeURIComponent(id)}`, { flow }),
-  deleteFlow: (id: string) => call<{ ok: true }>('DELETE', `/api/flows/${encodeURIComponent(id)}`),
-  saveLayout: (id: string, layout: Layout) => call<Layout>('PUT', `/api/flows/${encodeURIComponent(id)}/layout`, layout),
-  clearLayout: (id: string) => call<{ ok: true }>('DELETE', `/api/flows/${encodeURIComponent(id)}/layout`),
-  relink: (id: string) => call<{ changes: string[] }>('POST', `/api/flows/${encodeURIComponent(id)}/relink`),
+  createFlow: (title: string, folder = '') => call<{ id: string }>('POST', '/api/flows', { title, folder }),
+  saveFlow: (id: string, flow: Flow) => call<{ flow: Flow; check: FlowCheck }>('PUT', `/api/flows/${enc(id)}`, { flow }),
+  deleteFlow: (id: string) => call<{ ok: true }>('DELETE', `/api/flows/${enc(id)}`),
+  moveFlow: (id: string, folder: string) => call<{ ok: true }>('POST', `/api/flows/${enc(id)}/move`, { folder }),
+  createFolder: (path: string) => call<{ path: string }>('POST', '/api/folders', { path }),
+  renameFolder: (from: string, to: string) => call<{ path: string }>('POST', '/api/folders/rename', { from, to }),
+  deleteFolder: (path: string) => call<{ ok: true }>('DELETE', `/api/folders?${new URLSearchParams({ path })}`),
+  saveConfig: (cfg: { name?: string; editor?: string }) => call<unknown>('PUT', '/api/config', cfg),
+  saveLayout: (id: string, layout: Layout) => call<Layout>('PUT', `/api/flows/${enc(id)}/layout`, layout),
+  clearLayout: (id: string) => call<{ ok: true }>('DELETE', `/api/flows/${enc(id)}/layout`),
+  relink: (id: string) => call<{ changes: string[] }>('POST', `/api/flows/${enc(id)}/relink`),
+  files: () => call<{ files: string[] }>('GET', '/api/files'),
   file: (path: string, start: number, end: number) =>
     call<FileSlice>('GET', `/api/file?${new URLSearchParams({ path, start: String(start), end: String(end) })}`),
+  fullFile: (path: string) => call<FileSlice>('GET', `/api/file?${new URLSearchParams({ path, full: '1' })}`),
   open: (file: string, line: number) => call<{ ok: true }>('POST', '/api/open', { file, line }),
 };
