@@ -1,7 +1,7 @@
 import { useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { BaseEdge, EdgeLabelRenderer, Handle, NodeResizer, Position, useReactFlow, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react';
 import type { EdgeLayout, EdgeRoute, FlowNode, RefStatus, Side } from '../api';
-import { bendsOf, dragSegment, grabSegment, midpoint, pathPoints, roundedPath, segmentsOf, simplifyBends, toRoute, type End, type Segment } from '../arrows';
+import { alignEnds, bendsOf, dragSegment, grabSegment, midpoint, pathPoints, roundedPath, segmentsOf, simplifyBends, toRoute, type Segment } from '../arrows';
 
 export type BlockData = {
   node: FlowNode;
@@ -178,8 +178,7 @@ function hitLine(g: Segment, first: boolean, last: boolean) {
 export function ArrowEdgeView(props: EdgeProps<ArrowEdge>) {
   const { sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, selected, markerEnd, style, id } = props;
   const { getZoom } = useReactFlow();
-  const s: End = { x: sourceX, y: sourceY, side: sourcePosition as Side };
-  const t: End = { x: targetX, y: targetY, side: targetPosition as Side };
+  const [s, t] = alignEnds({ x: sourceX, y: sourceY, side: sourcePosition as Side }, { x: targetX, y: targetY, side: targetPosition as Side });
   const bends = simplifyBends(s, t, bendsOf(s, t, data?.layout));
   const segments = segmentsOf(s, t, bends);
   const mid = midpoint(segments);

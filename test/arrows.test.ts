@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { autoBends, bendsOf, dragSegment, fitBends, grabSegment, midpoint, pathPoints, segmentsOf, shiftRoute, simplifyBends, toRoute, type End } from '../ui/src/arrows.js';
+import { alignEnds, autoBends, bendsOf, dragSegment, fitBends, grabSegment, midpoint, pathPoints, segmentsOf, shiftRoute, simplifyBends, snapEnd, toRoute, type End } from '../ui/src/arrows.js';
 
 const end = (x: number, y: number, side: End['side']): End => ({ x, y, side });
 const pts = (s: End, t: End, bends: number[]) => pathPoints(s, t, bends).map((p) => [p.x, p.y]);
@@ -71,6 +71,31 @@ describe('arrow paths', () => {
     // Layout files from before routes existed.
     expect(bendsOf(s, t, { dy: -30 })).toEqual([70]);
     expect(bendsOf(s, t, { dx: 60 })).toEqual([24, 110, 176]);
+  });
+
+  it('draws an almost straight arrow straight', () => {
+    const [a, b] = alignEnds(s, end(1.5, 90, 'top'));
+    expect([a.x, b.x]).toEqual([0.75, 0.75]);
+    expect(segmentsOf(a, b, autoBends(a, b))).toHaveLength(1);
+    expect(alignEnds(s, end(9, 90, 'top'))[1].x).toBe(9);
+    expect(alignEnds(s, end(1, 90, 'left'))[1].x).toBe(1);
+    // Same for a small step inside a path shaped by hand.
+    expect(simplifyBends(s, t, [24, 2, 100])).toEqual([100]);
+  });
+
+  it('a dragged block snaps when its arrow is almost straight', () => {
+    const near = end(5, 90, 'top');
+    expect(snapEnd(s, near, undefined, 'target', 8)).toEqual({ axis: 'x', delta: -5 });
+    expect(snapEnd(s, near, undefined, 'source', 8)).toEqual({ axis: 'x', delta: 5 });
+    expect(snapEnd(s, end(20, 90, 'top'), undefined, 'target', 8)).toBeNull();
+    expect(snapEnd(end(0, 0, 'right'), end(200, -6, 'left'), undefined, 'target', 8)).toEqual({ axis: 'y', delta: 6 });
+    // U-turns and corners have nothing to line up.
+    expect(snapEnd(end(0, 0, 'right'), end(0, 5, 'right'), undefined, 'target', 8)).toBeNull();
+    expect(snapEnd(s, end(5, 90, 'left'), undefined, 'target', 8)).toBeNull();
+    // A path shaped by hand: the block lines up with the part next to it.
+    const l = { route: { from: 'bottom' as const, to: 'top' as const, at: [40, 95, 160] } };
+    expect(snapEnd(s, t, l, 'target', 8)).toEqual({ axis: 'x', delta: -5 });
+    expect(snapEnd(s, t, l, 'source', 8)).toBeNull();
   });
 
   it('moves with its group, and labels sit halfway', () => {

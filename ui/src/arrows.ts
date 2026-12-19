@@ -20,6 +20,8 @@ const STUB = 24;
 const MIN_STUB = 14;
 /** Blocks facing each other this close still get a simple bend between them. */
 const MIN_ROOM = 12;
+/** Sideways steps smaller than this are noise (rounded positions, odd block widths), never drawn. */
+const JOG = 4;
 
 const vertical = (s: Side) => s === 'top' || s === 'bottom';
 /** Axis a segment leaving this side runs along. */
@@ -98,8 +100,37 @@ export function pathPoints(s: End, t: End, bends: number[]): Pt[] {
   return pts;
 }
 
+const facing = (s: End, t: End) => along(s.side) === along(t.side) && dir(s.side) !== dir(t.side);
+
+/** The ends to draw between: when two facing ends are almost in line, both meet halfway so the arrow is straight. */
+export function alignEnds(s: End, t: End, eps = JOG): [End, End] {
+  const c = other(along(s.side));
+  if (!facing(s, t) || Math.abs(s[c] - t[c]) > eps) return [s, t];
+  const mid = (s[c] + t[c]) / 2;
+  return [{ ...s, [c]: mid }, { ...t, [c]: mid }];
+}
+
+/**
+ * How far to nudge a block being dragged so this arrow loses a small step: the moving end lines up with
+ * the other block, or with the nearest part of a path the user shaped. Null when nothing is near.
+ */
+export function snapEnd(s: End, t: End, l: EdgeLayout | undefined, moving: 'source' | 'target', max: number): { axis: Axis; delta: number } | null {
+  const bends = bendsOf(s, t, l);
+  const own = !!l?.route && l.route.from === s.side && l.route.to === t.side;
+  // An automatic path with more bends goes around a block; its parts move along, so there's nothing to line up with.
+  if (bends.length === 1 ? !facing(s, t) : !own || bends.length < 2) return null;
+  const c = coords(s, t, bends);
+  const e = moving === 'source' ? s : t;
+  const axis = other(along(e.side));
+  const delta = (moving === 'source' ? c[2]! : c[c.length - 3]!) - e[axis];
+  if (Math.abs(delta) > max) return null;
+  const at = { ...e, [axis]: e[axis] + delta };
+  const [s2, t2] = moving === 'source' ? [at, t] : [s, at];
+  return isStraight(s2, t2, bends) || simplifyBends(s2, t2, bends).length < bends.length ? { axis, delta } : null;
+}
+
 /** Drop jogs shorter than `eps`, so nearly-aligned segments become one. */
-export function simplifyBends(s: End, t: End, bends: number[], eps = 0.5): number[] {
+export function simplifyBends(s: End, t: End, bends: number[], eps = JOG): number[] {
   const out = [...bends];
   for (let i = 0; i < out.length; ) {
     const c = coords(s, t, out);
@@ -140,7 +171,7 @@ export function segmentsOf(s: End, t: End, bends: number[]): Segment[] {
 
 function isStraight(s: End, t: End, bends: number[]) {
   const c = other(along(s.side));
-  return bends.length === 1 && along(s.side) === along(t.side) && dir(s.side) !== dir(t.side) && Math.abs(s[c] - t[c]) <= 0.5;
+  return bends.length === 1 && facing(s, t) && Math.abs(s[c] - t[c]) <= 0.5;
 }
 
 export interface SegmentDrag {

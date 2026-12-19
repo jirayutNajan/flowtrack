@@ -190,6 +190,13 @@ export function autoSides(a: Rect, b: Rect): [Side, Side] {
   return bcx >= acx ? ['right', 'left'] : ['left', 'right'];
 }
 
+/** Where an arrow touches a block: the middle of that side. */
+export function sideEnd(r: Rect, side: Side): { x: number; y: number; side: Side } {
+  const x = side === 'left' ? r.x : side === 'right' ? r.x + r.w : r.x + r.w / 2;
+  const y = side === 'top' ? r.y : side === 'bottom' ? r.y + r.h : r.y + r.h / 2;
+  return { x, y, side };
+}
+
 /** Absolute position of a block from a saved layout (adds its groups' offsets); null if not all are saved. */
 function absoluteOf(flow: Flow, layout: Layout, id: string): { x: number; y: number } | null {
   let x = 0;

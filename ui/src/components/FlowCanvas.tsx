@@ -17,8 +17,8 @@ import {
   type Viewport,
 } from '@xyflow/react';
 import type { EdgeLayout, EdgeRoute, FlowCheck, FlowEntry, Layout, NodeKind, RefStatus, Side } from '../api';
-import { shiftRoute } from '../arrows';
-import { autoLayout, autoSides, computeLayout, edgeKey, estimateSize, normalizeLayout, type Box, type Rect } from '../layout';
+import { shiftRoute, snapEnd } from '../arrows';
+import { autoLayout, autoSides, computeLayout, edgeKey, estimateSize, normalizeLayout, sideEnd, type Box, type Rect } from '../layout';
 import { HoverCard, hasHoverInfo, type HoverTarget } from './HoverCard';
 import { edgeTypes, nodeTypes, type ArrowData, type ArrowEdge, type BlockData } from './nodes';
 
@@ -269,6 +269,40 @@ export function FlowCanvas(props: Props) {
     [flow.nodes, byId],
   );
 
+  /** Where the dragged block was when it was pressed; null when nothing is being dragged. */
+  const dragFrom = useRef<{ x: number; y: number } | null>(null);
+
+  /** Nudge a dragged block (or group) so an arrow that is almost straight becomes straight. */
+  const snapped = (id: string, pos: { x: number; y: number }): { x: number; y: number } => {
+    const from = dragFrom.current;
+    const now = boxes?.[id];
+    if (!from || !now || Math.hypot(pos.x - from.x, pos.y - from.y) < 2) return pos;
+    const inside = groupIds.has(id) ? insideOf(id) : new Set<string>();
+    const moves = (n: string) => n === id || inside.has(n);
+    // Same feel at every zoom: 12 pixels on screen.
+    const reach = 12 / rf.getZoom();
+    const best = { x: reach, y: reach };
+    const nudge = { x: 0, y: 0 };
+    for (const e of flow.edges) {
+      if (moves(e.from) === moves(e.to)) continue;
+      const at = (n: string) => {
+        const r = rectOf(n);
+        return r && moves(n) ? { ...r, x: r.x + pos.x - now.x, y: r.y + pos.y - now.y } : r;
+      };
+      const a = at(e.from);
+      const b = at(e.to);
+      if (!a || !b) continue;
+      const l = edgeLayoutRef.current[edgeKey(e)];
+      const [autoFrom, autoTo] = autoSides(a, b);
+      const hit = snapEnd(sideEnd(a, l?.from ?? autoFrom), sideEnd(b, l?.to ?? autoTo), l, moves(e.from) ? 'source' : 'target', reach);
+      if (hit && Math.abs(hit.delta) <= best[hit.axis]) {
+        best[hit.axis] = Math.abs(hit.delta);
+        nudge[hit.axis] = hit.delta;
+      }
+    }
+    return { x: pos.x + nudge.x, y: pos.y + nudge.y };
+  };
+
   const onNodesChange = (changes: NodeChangeset<Node<BlockData>>) => {
     // Selection is controlled by the app; removals go through onDelete.
     const list = changes.toArray();
@@ -280,11 +314,12 @@ export function FlowCanvas(props: Props) {
     for (const c of list) {
       if (c.type === 'position' && c.position) {
         const old = boxesNow[c.id];
-        boxesNow[c.id] = { ...old, x: c.position.x, y: c.position.y };
+        const pos = c.dragging === undefined ? c.position : snapped(c.id, c.position);
+        boxesNow[c.id] = { ...old, ...pos };
         boxesChanged = true;
         if (c.dragging !== undefined) drag.set(c.id, c.dragging);
         // Dragged arrows between two blocks of a group move along with the group.
-        if (c.dragging && old && groupIds.has(c.id)) moveRoutesWith(c.id, c.position.x - old.x, c.position.y - old.y);
+        if (c.dragging && old && groupIds.has(c.id)) moveRoutesWith(c.id, pos.x - old.x, pos.y - old.y);
       } else if (c.type === 'dimensions') {
         if (c.dimensions) nextMeasured[c.id] = c.dimensions;
         // Groups and notes being resized: the box follows the mouse, and is saved on release.
@@ -324,31 +359,32 @@ export function FlowCanvas(props: Props) {
     /* edges are derived from the flow; selection/removal handled elsewhere */
   }, []);
 
-  /** Where the dragged block was when it was pressed. */
-  const dragFrom = useRef<{ x: number; y: number } | null>(null);
-
   /** After a drag: if a block's centre landed in a group, put it in that group (or take it out). */
   const onDragStop = (moved: Node[]) => {
+    // The boxes hold where the blocks are shown; `moved` has the raw mouse positions, before snapping.
     const cur = { ...boxesRef.current };
-    for (const m of moved) cur[m.id] = { ...cur[m.id], x: m.position.x, y: m.position.y };
     setDragging(new Set());
+    const from = dragFrom.current;
+    dragFrom.current = null;
     if (moved.length === 1) {
       const m = moved[0]!;
-      const from = dragFrom.current;
-      dragFrom.current = null;
       if (from && Math.hypot(m.position.x - from.x, m.position.y - from.y) < 2) {
         // A click, perhaps with a shaky hand: put it back exactly and save nothing.
-        if (from.x !== m.position.x || from.y !== m.position.y) {
-          if (groupIds.has(m.id)) moveRoutesWith(m.id, from.x - m.position.x, from.y - m.position.y);
-          cur[m.id] = { ...cur[m.id], x: from.x, y: from.y };
+        const at = cur[m.id];
+        if (at && (from.x !== at.x || from.y !== at.y)) {
+          if (groupIds.has(m.id)) moveRoutesWith(m.id, from.x - at.x, from.y - at.y);
+          cur[m.id] = { ...at, x: from.x, y: from.y };
+          boxesRef.current = cur;
           setBoxes(cur);
         }
         return;
       }
       const n = byId.get(m.id);
       const internal = rf.getInternalNode(m.id);
-      if (n && n.kind !== 'group' && internal) {
-        const abs = internal.internals.positionAbsolute;
+      const box = cur[m.id];
+      if (n && n.kind !== 'group' && internal && box) {
+        const origin = (n.parent && groupIds.has(n.parent) && rf.getInternalNode(n.parent)?.internals.positionAbsolute) || { x: 0, y: 0 };
+        const abs = { x: origin.x + box.x, y: origin.y + box.y };
         const w = internal.measured.width ?? 160;
         const h = internal.measured.height ?? 44;
         const cx = abs.x + w / 2;
@@ -485,9 +521,9 @@ export function FlowCanvas(props: Props) {
           <MiniMap pannable zoomable className="!bg-white" nodeColor={(n) => (n.type === 'ftgroup' ? '#dbeafe' : n.type === 'ftnote' ? '#fde047' : '#a1a1aa')} style={{ width: 160, height: 110 }} />
         </ReactFlow>
       </div>
-        {hover && hoverNode && hasHoverInfo(hoverNode) && (
-          <HoverCard key={hover.id} target={hover} node={hoverNode} onEnter={() => clearTimeout(hoverTimer.current)} onLeave={() => hideHover(250)} onError={props.onError} />
-        )}
+      {hover && hoverNode && hasHoverInfo(hoverNode) && (
+        <HoverCard key={hover.id} target={hover} node={hoverNode} onEnter={() => clearTimeout(hoverTimer.current)} onLeave={() => hideHover(250)} onError={props.onError} />
+      )}
     </>
   );
 }

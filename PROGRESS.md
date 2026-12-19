@@ -16,6 +16,11 @@ Newest on top. Keep each entry short. Trim entries older than ~5 sessions to one
 - Two editor groups showing the same flow share one selection.
 
 ## Log
+### 2026-12-19 — Snap while dragging
+- A dragged block/group snaps when one of its arrows is nearly straight (`snapEnd` in `ui/src/arrows.ts`), and steps
+  under 4 px (rounded positions, odd widths) are drawn straight (`alignEnds`, `simplifyBends`).
+- Gotcha: React Flow's drag-stop event carries the raw mouse position; read `boxesRef` for what is shown.
+
 ### 2026-12-19 — dbdiagram-style arrows, sticky notes, hover card, Database view
 - Arrows: every segment is draggable (`ui/src/arrows.ts`, pure). Layout file stores
   `route: { from, to, at[] }` (one coordinate per inner segment); old `dx/dy` still read.

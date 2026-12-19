@@ -56,6 +56,8 @@ restructures flows only when asked.
   - Every straight part of every arrow can be dragged directly (dbdiagram-style): vertical parts move sideways,
     horizontal ones up/down, and parts attached to a block grow a new corner. Double-click an arrow resets it.
     The shape is kept as long as the arrow uses the same sides; it moves along with its group.
+  - Dragging a block or group snaps it in line when one of its arrows is almost straight (within 12 pixels on
+    screen). Steps of a few pixels are never drawn: such an arrow is shown straight.
   - Select an arrow to drag either end onto another dot (fixes that side / re-attaches it to another block).
   - Groups resize from any edge or corner; the box follows the cursor and the blocks inside stay where they are.
   - Sticky notes hold only text (any number of lines; double-click to write on the canvas) and optional code

@@ -245,16 +245,68 @@ test('canvas: blocks and groups stay under the cursor, also when the mouse jumps
     await page.mouse.down();
     await page.mouse.move(b.x + 100, b.y + 40);
     const now = (await page.getByTestId(id).boundingBox())!;
+    const stored = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('layout'));
     await page.mouse.up();
+    await stored;
     expect(Math.abs(now.x - b.x - 80)).toBeLessThan(2);
     expect(Math.abs(now.y - b.y - 30)).toBeLessThan(2);
   }
   // A plain click selects without moving or saving anything.
-  await expect.poll(() => savedLayout('create-project').nodes?.end).toBeTruthy();
   const saved = readFileSync(layoutFile('create-project'), 'utf8');
   await page.getByTestId('node-start').click();
   await expect(page.getByTestId('node-label')).toHaveValue('POST /projects');
   expect(readFileSync(layoutFile('create-project'), 'utf8')).toBe(saved);
+});
+
+test('canvas: a dragged block or group snaps so its arrow is straight', async ({ page }) => {
+  await page.goto('/#/issue-receipt');
+  const centre = async (id: string) => {
+    const b = await stableBox(page.getByTestId(id));
+    return b.x + b.width / 2;
+  };
+  /** Drag by its top-left part until its centre is `off` pixels from the centre of `to`; returns the offset seen before release. */
+  const dragNear = async (id: string, to: string, off: number) => {
+    const b = await stableBox(page.getByTestId(id));
+    const target = await centre(to);
+    const [x, y] = [b.x + 24, b.y + 12];
+    const dx = target + off - (b.x + b.width / 2);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx + 60, y, { steps: 3 });
+    await page.mouse.move(x + dx, y, { steps: 3 });
+    const now = (await page.getByTestId(id).boundingBox())!;
+    await page.mouse.up();
+    return now.x + now.width / 2 - target;
+  };
+  const straight = () => expect(page.locator('[data-testid^="edge-0-segment-"]')).toHaveCount(1);
+
+  // Earlier tests shaped this arrow by hand: start from a clean picture.
+  await stableBox(page.getByTestId('node-start'));
+  await page.getByTestId('auto-layout').click();
+  await page.waitForTimeout(300);
+  // Not close enough: it stays where the mouse put it, and the arrow has a step.
+  expect(Math.abs((await dragNear('node-start', 'node-load-project', 30)) - 30)).toBeLessThan(2);
+  await expect(page.locator('[data-testid^="edge-0-segment-"]')).toHaveCount(3);
+  // Close: the block jumps in line, and stays there after release and reload.
+  expect(Math.abs(await dragNear('node-start', 'node-load-project', 10))).toBeLessThan(1);
+  await straight();
+  expect(Math.abs((await centre('node-start')) - (await centre('node-load-project')))).toBeLessThan(1);
+  await page.reload();
+  await stableBox(page.getByTestId('node-start'));
+  await straight();
+
+  // Dragging the group lines up the arrow that enters it.
+  const g = await stableBox(page.getByTestId('node-backend'));
+  const [x, y] = [g.x + 20, g.y + 12];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 50, y, { steps: 3 });
+  await expect(page.locator('[data-testid^="edge-0-segment-"]')).toHaveCount(3);
+  await page.mouse.move(x - 5, y, { steps: 3 });
+  const [a, b] = [(await page.getByTestId('node-start').boundingBox())!, (await page.getByTestId('node-load-project').boundingBox())!];
+  expect(Math.abs(a.x + a.width / 2 - b.x - b.width / 2)).toBeLessThan(1);
+  await page.mouse.up();
+  await straight();
 });
 
 test('canvas: a group follows the cursor while it is resized, its blocks stay put', async ({ page }) => {
