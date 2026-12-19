@@ -8,7 +8,6 @@ export function CommitInput(props: {
   multiline?: boolean;
   className?: string;
   testId?: string;
-  rows?: number;
 }) {
   const [draft, setDraft] = useState(props.value);
   const focused = useRef(false);
@@ -30,7 +29,7 @@ export function CommitInput(props: {
   return props.multiline ? (
     <textarea
       {...common}
-      rows={props.rows ?? 3}
+      className={`${common.className} ft-textarea`}
       onChange={(e) => setDraft(e.target.value)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) (e.target as HTMLTextAreaElement).blur();
@@ -257,7 +256,13 @@ const ICONS = {
       <path d="M15 4v16" />
     </>
   ),
-  edit: <path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4" />,
+  database: (
+    <>
+      <ellipse cx="12" cy="5.5" rx="7.5" ry="2.8" />
+      <path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8" />
+    </>
+  ),
+  refresh: <path d="M20 11a8 8 0 1 0-.7 4.5M20 4v7h-7" />,
   table: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />

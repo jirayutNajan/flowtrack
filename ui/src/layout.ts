@@ -16,6 +16,7 @@ export function normalizeLayout(l: Layout): Layout {
     const out: EdgeLayout = {
       ...(e.from ? { from: e.from } : {}),
       ...(e.to ? { to: e.to } : {}),
+      ...(e.route ? { route: { from: e.route.from, to: e.route.to, at: e.route.at.map(r) } } : {}),
       ...(e.dx && r(e.dx) ? { dx: r(e.dx) } : {}),
       ...(e.dy && r(e.dy) ? { dy: r(e.dy) } : {}),
     };
@@ -45,12 +46,23 @@ export function estimateSize(node: FlowNode): { width: number; height: number } 
   const text = node.label || ' ';
   if (node.kind === 'group') return { width: 280, height: 160 };
   const charW = 7.4;
+  if (node.kind === 'note') return estimateNote(text);
   const min = node.kind === 'start' || node.kind === 'end' ? 120 : 160;
   const width = Math.round(Math.min(260, Math.max(min, text.length * charW + 48)));
   const perLine = Math.max(8, Math.floor((width - 40) / charW));
   const lines = Math.max(1, Math.ceil(text.length / perLine));
   const extra = node.code?.length || node.note ? 18 : 0;
   return { width, height: 26 + lines * 20 + extra };
+}
+
+/** A sticky note grows with its text: as wide as its longest line (within limits), as tall as it needs. */
+function estimateNote(text: string): { width: number; height: number } {
+  const charW = 7;
+  const lines = text.split('\n');
+  const width = Math.round(Math.min(280, Math.max(160, Math.max(...lines.map((l) => l.length)) * charW + 28)));
+  const perLine = Math.floor((width - 24) / charW);
+  const rows = lines.reduce((n, l) => n + Math.max(1, Math.ceil(l.length / perLine)), 0);
+  return { width, height: Math.max(72, 28 + rows * 19) };
 }
 
 /** Child ids per group, in flow order. Nodes whose parent is missing go to the root. */
@@ -178,61 +190,35 @@ export function autoSides(a: Rect, b: Rect): [Side, Side] {
   return bcx >= acx ? ['right', 'left'] : ['left', 'right'];
 }
 
-type Pt = [number, number];
-const VERTICAL = new Set<Side>(['top', 'bottom']);
-const DIR: Record<Side, Pt> = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] };
-
-/** SVG path through orthogonal points with rounded corners. */
-export function roundedPath(points: Pt[], radius = 8): string {
-  const pts = points.filter((p, i) => i === 0 || p[0] !== points[i - 1]![0] || p[1] !== points[i - 1]![1]);
-  let d = `M ${pts[0]![0]} ${pts[0]![1]}`;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const [px, py] = pts[i - 1]!;
-    const [x, y] = pts[i]!;
-    const [nx, ny] = pts[i + 1]!;
-    const r = Math.min(radius, Math.hypot(x - px, y - py) / 2, Math.hypot(nx - x, ny - y) / 2);
-    const ax = x - Math.sign(x - px) * r;
-    const ay = y - Math.sign(y - py) * r;
-    const bx = x + Math.sign(nx - x) * r;
-    const by = y + Math.sign(ny - y) * r;
-    d += ` L ${ax} ${ay} Q ${x} ${y} ${bx} ${by}`;
+/** Absolute position of a block from a saved layout (adds its groups' offsets); null if not all are saved. */
+function absoluteOf(flow: Flow, layout: Layout, id: string): { x: number; y: number } | null {
+  let x = 0;
+  let y = 0;
+  for (let cur: string | undefined = id, guard = 0; cur && guard < 20; guard++) {
+    const b = layout.nodes[cur];
+    if (!b) return null;
+    x += b.x;
+    y += b.y;
+    cur = flow.nodes.find((n) => n.id === cur)?.parent;
   }
-  const last = pts[pts.length - 1]!;
-  return `${d} L ${last[0]} ${last[1]}`;
+  return { x, y };
 }
 
 /**
- * Orthogonal path for an arrow whose middle was dragged by (dx, dy). Returns null when the default
- * stepped path already shows the shift (then React Flow's smooth-step path with a moved centre is used).
- * Between two top/bottom sides a sideways drag makes a detour: out of the source, across to the
- * dragged x, along it, and back into the target (same for left/right sides with an up/down drag).
+ * Layout after a block changes group from a form (not by dragging). It stays where it is on the canvas;
+ * if that would be outside its new group, its position is dropped so it gets placed inside the group.
  */
-export function detourPath(
-  s: { x: number; y: number; side: Side },
-  t: { x: number; y: number; side: Side },
-  dx: number,
-  dy: number,
-  offset = 20,
-): { path: string; labelX: number; labelY: number } | null {
-  const sv = VERTICAL.has(s.side);
-  const tv = VERTICAL.has(t.side);
-  if (sv !== tv) return null;
-  const shift = sv ? dx : dy;
-  if (!shift) return null;
-  const [sdx, sdy] = DIR[s.side];
-  const [tdx, tdy] = DIR[t.side];
-  const s1: Pt = [s.x + sdx * offset, s.y + sdy * offset];
-  const t1: Pt = [t.x + tdx * offset, t.y + tdy * offset];
-  let pts: Pt[];
-  let label: Pt;
-  if (sv) {
-    const cx = (s.x + t.x) / 2 + dx;
-    pts = [[s.x, s.y], s1, [cx, s1[1]], [cx, t1[1]], t1, [t.x, t.y]];
-    label = [cx, (s1[1] + t1[1]) / 2];
-  } else {
-    const cy = (s.y + t.y) / 2 + dy;
-    pts = [[s.x, s.y], s1, [s1[0], cy], [t1[0], cy], t1, [t.x, t.y]];
-    label = [(s1[0] + t1[0]) / 2, cy];
+export function reparentLayout(flow: Flow, layout: Layout, id: string, parent: string | undefined): Layout {
+  const abs = absoluteOf(flow, layout, id);
+  const origin = parent ? absoluteOf(flow, layout, parent) : { x: 0, y: 0 };
+  if (!abs || !origin) return layout;
+  const pos = { x: abs.x - origin.x, y: abs.y - origin.y };
+  const { [id]: box, ...rest } = layout.nodes;
+  if (parent) {
+    const g = layout.nodes[parent]!;
+    const size = estimateSize(flow.nodes.find((n) => n.id === id)!);
+    const inside = pos.x >= 0 && pos.y >= 0 && pos.x + size.width <= (g.width ?? 280) && pos.y + size.height <= (g.height ?? 160);
+    if (!inside) return { ...layout, nodes: rest };
   }
-  return { path: roundedPath(pts), labelX: label[0], labelY: label[1] };
+  return { ...layout, nodes: { ...rest, [id]: { ...box, ...pos } } };
 }

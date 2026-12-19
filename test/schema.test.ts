@@ -33,6 +33,12 @@ describe('FlowSchema', () => {
     expect(msgs).toContain('cannot list itself');
   });
 
+  it('folds the note of a sticky note into its text', () => {
+    const f = FlowSchema.parse({ id: 'a', title: 'A', nodes: [{ id: 'n', kind: 'note', label: 'One', note: 'Two\nThree' }, { id: 's', label: 'S', note: 'kept' }] });
+    expect(f.nodes[0]).toMatchObject({ label: 'One\nTwo\nThree', note: undefined });
+    expect(f.nodes[1]).toMatchObject({ label: 'S', note: 'kept' });
+  });
+
   it('rejects bad ids and reversed line ranges', () => {
     expect(FlowSchema.safeParse({ id: 'Bad Id', title: 'A' }).success).toBe(false);
     const r = FlowSchema.safeParse({ id: 'a', title: 'A', nodes: [{ id: 'n', code: [{ file: 'f', lines: [5, 2] }] }] });

@@ -6,6 +6,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { FlowSchema, LayoutSchema, formatIssues, slugify, type Flow, type Layout } from '../core/schema.js';
 import { FlowtrackError, normalizeFolder, type Store } from '../core/store.js';
 import { checkFlow, fillHashes, relinkFlow, splitLines, type FlowCheck } from '../core/staleness.js';
+import { scanSchema } from '../core/dbscan.js';
 import { allTables, uniqueId, type TableUsage } from '../core/query.js';
 
 export interface FlowEntry {
@@ -29,6 +30,8 @@ export interface AppOptions {
   store: Store;
   /** Folder with the built UI (index.html). Omit to serve API only. */
   uiDir?: string;
+  /** Told which schema files were read, so they can be watched. */
+  onSchemaFiles?: (files: string[]) => void;
   /** Open a file in the editor. Defaults to launch-editor. */
   openInEditor?: (absFile: string, line: number, editor: string | undefined) => Promise<void> | void;
 }
@@ -149,6 +152,13 @@ export function createApp(opts: AppOptions) {
     const cfg = store.saveConfig({ name, editor });
     notify();
     return c.json(cfg);
+  });
+
+  /** DB tables found in the repo's schema files. Read live on every call, nothing is stored. */
+  app.get('/api/schema', (c) => {
+    const schema = scanSchema(store);
+    opts.onSchemaFiles?.(schema.sources.map((s) => s.file));
+    return c.json(schema);
   });
 
   /** Repo files for the code-link picker. */

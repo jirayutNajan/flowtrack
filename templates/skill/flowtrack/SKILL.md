@@ -41,7 +41,7 @@ tell the user flowtrack isn't installed (they run `npm link` in the flowtrack re
 Triggered by e.g. "describe the approve-book flow", "fill in the details of this flow", "link the code".
 1. `flowtrack show <flow> --json` — read the blocks and arrows **as the user drew them**.
 2. Find the code for each block (routes, handlers, services, queries). Read it.
-3. For each block:
+3. For each block (leave the user's sticky notes, `kind: note`, as they are):
    - `note`: 1–4 short lines — the business rule, what the code checks, gotchas (any language the user writes in).
    - code: `flowtrack attach <flow> <block> <file>:<a>-<b> [--symbol fn]` — the smallest range that *is* the step.
 4. `affects.tables`: add every table the flow reads/writes; give each a `note` (what it does to the table)
@@ -92,7 +92,8 @@ Do **not** create new flows during a normal edit task. At most suggest one ("wan
    - One `start`; `end` blocks only where the flow really ends.
    - Use `group` blocks only for real areas (Frontend / Backend / Admin) and keep each group's blocks
      consecutive in the path; avoid arrows that jump in and out of the same group repeatedly.
-   - No arrows to/from `note` blocks; short labels (≤ 8 words), details in `note`; label decision arrows (`yes`/`no`).
+   - `note` blocks are sticky notes: text goes in a (multi-line) `label`, no `note`, no `parent`, no arrows.
+   - Other blocks: short labels (≤ 8 words), details in `note`; label decision arrows (`yes`/`no`).
 4. Then describe it (section 1), `validate`, `check`, and tell the user to open `flowtrack serve`
    (they can drag blocks/arrows and press "auto layout").
 

@@ -17,14 +17,18 @@ export const CodeRefSchema = z
   .refine((r) => r.lines[1] >= r.lines[0], { message: 'end line must be >= start line', path: ['lines'] });
 export type CodeRef = z.infer<typeof CodeRefSchema>;
 
-export const FlowNodeSchema = z.object({
-  id,
-  kind: z.enum(NODE_KINDS).default('step'),
-  label: z.string().default(''),
-  note: z.string().optional(),
-  parent: id.optional(),
-  code: z.array(CodeRefSchema).optional(),
-});
+export const FlowNodeSchema = z
+  .object({
+    id,
+    kind: z.enum(NODE_KINDS).default('step'),
+    /** Shown on the block. For kind "note" (a sticky note) this is the whole text; it may have many lines. */
+    label: z.string().default(''),
+    note: z.string().optional(),
+    parent: id.optional(),
+    code: z.array(CodeRefSchema).optional(),
+  })
+  // A sticky note has only its text: fold a separate `note` into it so nothing is hidden.
+  .transform((n) => (n.kind === 'note' && n.note !== undefined ? { ...n, label: [n.label, n.note].filter((t) => t.trim()).join('\n'), note: undefined } : n));
 export type FlowNode = z.infer<typeof FlowNodeSchema>;
 
 export const FlowEdgeSchema = z.object({
@@ -95,6 +99,8 @@ export const ConfigSchema = z.object({
   /** Editor for "Open in editor": e.g. "code", "cursor", "webstorm". Empty/auto = detect. */
   editor: z.string().optional(),
   port: z.number().int().positive().optional(),
+  /** Files/folders to read DB tables from (repo-relative). Omit = look through the whole repo. */
+  schema: z.array(z.string().min(1)).optional(),
 });
 export type Config = z.infer<typeof ConfigSchema>;
 
@@ -106,10 +112,19 @@ export const NodeBoxSchema = z.object({
 });
 export const SIDES = ['top', 'right', 'bottom', 'left'] as const;
 export type Side = (typeof SIDES)[number];
-/** How one arrow is drawn: which side of each block it attaches to, and how far its middle is dragged. */
+/**
+ * The path of an arrow whose segments were dragged. Arrows are made of horizontal/vertical segments that
+ * alternate, starting in the direction of side `from` and ending into side `to`. `at` has one canvas
+ * coordinate per segment between the first and the last (y for a horizontal one, x for a vertical one).
+ */
+export const EdgeRouteSchema = z.object({ from: z.enum(SIDES), to: z.enum(SIDES), at: z.array(z.number()).min(1).max(40) });
+export type EdgeRoute = z.infer<typeof EdgeRouteSchema>;
+/** How one arrow is drawn: the side of each block it is fixed to (else automatic), and its dragged path. */
 export const EdgeLayoutSchema = z.object({
   from: z.enum(SIDES).optional(),
   to: z.enum(SIDES).optional(),
+  route: EdgeRouteSchema.optional(),
+  /** Older layout files: how far the arrow's middle was dragged. Read, but replaced by `route` on the next drag. */
   dx: z.number().optional(),
   dy: z.number().optional(),
 });

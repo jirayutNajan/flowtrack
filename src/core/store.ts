@@ -373,6 +373,7 @@ export class Store {
           {
             ...(e.from ? { from: e.from } : {}),
             ...(e.to ? { to: e.to } : {}),
+            ...(e.route ? { route: { ...e.route, at: e.route.at.map(round) } } : {}),
             ...(e.dx && round(e.dx) ? { dx: round(e.dx) } : {}),
             ...(e.dy && round(e.dy) ? { dy: round(e.dy) } : {}),
           },

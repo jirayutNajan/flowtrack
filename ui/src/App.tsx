@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlowProvider, type Viewport } from '@xyflow/react';
-import { api, ApiError, type AppState, type EdgeLayout, type Flow, type FlowNode, type Layout, type NodeKind } from './api';
+import { api, ApiError, type AppState, type DbSchema, type EdgeLayout, type Flow, type FlowNode, type Layout, type NodeKind } from './api';
+import { DatabaseView } from './components/DatabaseView';
+import { DbTablePanel } from './components/DbTablePanel';
 import { EditorGroupView } from './components/EditorGroup';
 import { Explorer } from './components/Explorer';
 import { FindView } from './components/FindView';
@@ -10,7 +12,8 @@ import { Inspector } from './components/Inspector';
 import { QuickOpen } from './components/QuickOpen';
 import { SettingsView } from './components/SettingsView';
 import { Icon, Sash, type MenuItem } from './components/ui';
-import { edgeKey, normalizeLayout } from './layout';
+import { findTable as lookupTable, listTables } from './db';
+import { edgeKey, normalizeLayout, reparentLayout } from './layout';
 import {
   DEFAULT_WORKBENCH,
   activeFlow,
@@ -30,7 +33,7 @@ const DEFAULT_LABEL: Record<NodeKind, string> = {
   step: 'New step',
   decision: 'Condition?',
   end: 'End',
-  note: 'Note',
+  note: '',
   group: 'Group',
 };
 
@@ -48,10 +51,11 @@ function tidy(flow: Flow): Flow {
   };
 }
 
-const VIEWS: { id: ViewId; icon: 'details' | 'files' | 'search'; title: string }[] = [
+const VIEWS: { id: ViewId; icon: 'details' | 'files' | 'search' | 'database'; title: string }[] = [
   { id: 'details', icon: 'details', title: 'Flow — details of the open flow' },
   { id: 'explorer', icon: 'files', title: 'Flows — all flows and folders' },
   { id: 'find', icon: 'search', title: 'Find — search, flows by table' },
+  { id: 'database', icon: 'database', title: 'Database — tables read from your schema files' },
 ];
 
 export function App() {
@@ -62,6 +66,10 @@ export function App() {
   const [wbKey, setWbKey] = useState<string | null>(null);
   const [selections, setSelections] = useState<Record<string, Selection>>({});
   const [findTable, setFindTable] = useState('');
+  const [schema, setSchema] = useState<DbSchema>({ tables: [], sources: [] });
+  const [schemaLoading, setSchemaLoading] = useState(true);
+  /** Table shown in the right panel instead of the flow's selection (picked in Find or Database). */
+  const [dbTable, setDbTable] = useState<string | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [newFlowSignal, setNewFlowSignal] = useState(0);
   const viewports = useRef(new Map<string, Viewport>());
@@ -71,6 +79,8 @@ export function App() {
   const wbRef = useRef(wb);
   wbRef.current = wb;
   const pending = useRef(0);
+  /** Number of edits so far, to spot a reload that started before one. */
+  const writes = useRef(0);
   const reloadWanted = useRef(false);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
 
@@ -87,8 +97,15 @@ export function App() {
       reloadWanted.current = true;
       return;
     }
+    const before = writes.current;
     try {
       const s = await api.state();
+      // Edited while this was on its way (e.g. the click that focused the window added a block): it is stale.
+      if (writes.current !== before) {
+        if (pending.current > 0) reloadWanted.current = true;
+        else void load();
+        return;
+      }
       setState(s);
       setLoadError(null);
     } catch (e) {
@@ -96,10 +113,23 @@ export function App() {
     }
   }, []);
 
+  const loadSchema = useCallback(async (report = false) => {
+    setSchemaLoading(true);
+    try {
+      setSchema(await api.schema());
+    } catch (e) {
+      // The rest of the app works without it (e.g. a server from before this feature is still running).
+      if (report) showError(`Could not read the database schema: ${(e as Error).message}. Try restarting \`flowtrack serve\`.`);
+    } finally {
+      setSchemaLoading(false);
+    }
+  }, [showError]);
+
   /** Run server writes one at a time; reload once they're all done if something changed meanwhile. */
   const enqueue = useCallback(
     (job: () => Promise<unknown>) => {
       pending.current++;
+      writes.current++;
       queue.current = queue.current
         .then(job)
         .catch((e: Error) => {
@@ -121,7 +151,9 @@ export function App() {
   // Initial load, live updates (agents editing YAML), refresh on focus (code may have changed).
   useEffect(() => {
     void load();
+    void loadSchema();
     const es = new EventSource('/api/events');
+    es.addEventListener('schema', () => void loadSchema());
     let t: ReturnType<typeof setTimeout> | undefined;
     es.addEventListener('change', () => {
       clearTimeout(t);
@@ -133,7 +165,7 @@ export function App() {
       es.close();
       window.removeEventListener('focus', onFocus);
     };
-  }, [load]);
+  }, [load, loadSchema]);
 
   // ---------------------------------------------------------------- workbench (tabs, panels)
 
@@ -185,7 +217,10 @@ export function App() {
   const patchWb = useCallback((p: Partial<Workbench>) => setWb((w) => ({ ...w, ...p })), []);
 
   const selectionOf = (id: string | null | undefined): Selection => (id ? (selections[id] ?? null) : null);
-  const setSelection = useCallback((flowId: string, s: Selection) => setSelections((cur) => (cur[flowId] === s ? cur : { ...cur, [flowId]: s })), []);
+  const setSelection = useCallback((flowId: string, s: Selection) => {
+    setDbTable(null);
+    setSelections((cur) => (cur[flowId] === s ? cur : { ...cur, [flowId]: s }));
+  }, []);
 
   // Drop a selection that no longer exists (e.g. node deleted by an agent).
   useEffect(() => {
@@ -213,6 +248,7 @@ export function App() {
   const openFlow = useCallback(
     (id: string, opts: { side?: boolean; sel?: Selection } = {}) => {
       setWb((w) => (opts.side ? splitTo(w, id, -1, w.focused, 'right') : openTab(w, id)));
+      setDbTable(null);
       if (opts.sel !== undefined) {
         setSelection(id, opts.sel);
         if (opts.sel) patchWb({ inspectorOpen: true });
@@ -318,6 +354,17 @@ export function App() {
     setSelection(flowId, { type: 'node', id });
   };
 
+  const patchNode = (flowId: string, nodeId: string, patch: Partial<FlowNode>) => {
+    const e = stateRef.current?.flows.find((f) => f.flow.id === flowId);
+    const node = e?.flow.nodes.find((n) => n.id === nodeId);
+    if (!e || !node) return;
+    let p = patch;
+    // A sticky note only has text and belongs to no group: keep the block's note by adding it to the text.
+    if (p.kind === 'note' && node.kind !== 'note') p = { ...p, label: [node.label, node.note].filter((t) => t?.trim()).join('\n'), note: undefined, parent: undefined };
+    updateFlow(flowId, (f) => ({ ...f, nodes: f.nodes.map((n) => (n.id === nodeId ? { ...n, ...p } : n)) }));
+    if ('parent' in p && p.parent !== node.parent) saveLayout(flowId, reparentLayout(e.flow, e.layout, nodeId, p.parent));
+  };
+
   const deleteElements = (flowId: string, nodeIds: string[], edgeIndexes: number[]) => {
     if (!nodeIds.length && !edgeIndexes.length) return;
     const drop = new Set(nodeIds);
@@ -388,6 +435,9 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const tables = useMemo(() => (state ? listTables(state, schema) : []), [state, schema]);
+  const dbInfo = dbTable === null ? undefined : lookupTable(tables, dbTable);
+
   // ---------------------------------------------------------------- render
 
   if (loadError && !state) {
@@ -404,8 +454,13 @@ export function App() {
   if (!state) return <div className="grid h-full place-items-center text-sm text-zinc-500">Loading…</div>;
 
   const outdated = state.flows.reduce((n, f) => n + f.check.outdated, 0);
+  const showTable = (t: string) => {
+    setDbTable(t);
+    patchWb({ inspectorOpen: true });
+  };
   const findTableNow = (t: string) => {
     setFindTable(t);
+    showTable(t);
     patchWb({ view: 'find', sidebarOpen: true });
   };
   const activity = (id: ViewId) => setWb((w) => (w.view === id && w.sidebarOpen ? { ...w, sidebarOpen: false } : { ...w, view: id, sidebarOpen: true }));
@@ -426,7 +481,7 @@ export function App() {
                 setSelection(entry.flow.id, s);
                 patchWb({ inspectorOpen: true });
               }}
-              onFindTable={findTableNow}
+              tableNames={tables.map((t) => t.name)}
               flowMenu={flowMenu}
             />
           ) : (
@@ -451,7 +506,20 @@ export function App() {
             flowMenu={flowMenu}
           />
         )}
-        {wb.view === 'find' && <FindView state={state} table={findTable} onTable={setFindTable} onOpen={(id, sel) => openFlow(id, { sel: sel ?? null })} />}
+        {wb.view === 'find' && (
+          <FindView state={state} table={findTable} tables={tables} onTable={setFindTable} onShowTable={showTable} onOpen={(id, sel) => openFlow(id, { sel: sel ?? null })} />
+        )}
+        {wb.view === 'database' && (
+          <DatabaseView
+            tables={tables}
+            schema={schema}
+            loading={schemaLoading}
+            selected={dbInfo?.name ?? null}
+            onSelect={showTable}
+            onRefresh={() => void loadSchema(true)}
+            onOpenFile={(f) => void api.open(f, 1).catch((e: Error) => showError(e.message))}
+          />
+        )}
         {wb.view === 'settings' && (
           <SettingsView
             state={state}
@@ -563,7 +631,10 @@ export function App() {
                 focused={gi === wb.focused}
                 state={state}
                 onFocus={() => wbRef.current.focused !== gi && patchWb({ focused: gi })}
-                onActivate={(id) => setWb((w) => openTab(w, id, gi))}
+                onActivate={(id) => {
+                  setDbTable(null);
+                  setWb((w) => openTab(w, id, gi));
+                }}
                 onClose={(id) => setWb((w) => closeTab(w, gi, id))}
                 onMoveTab={(d, at) => setWb((w) => moveTab(w, d.id, d.group, gi, at))}
                 onSplitDrop={(d, side) => setWb((w) => splitTo(w, d.id, d.group, gi, side))}
@@ -592,6 +663,8 @@ export function App() {
                         saveLayout(fid, layout);
                       }}
                       onAdd={(kind, pos, layout, parent) => addNode(fid, kind, pos, layout, parent)}
+                      onLabel={(nodeId, label) => patchNode(fid, nodeId, { label })}
+                      onError={showError}
                       viewport={viewports.current.get(fid)}
                       onViewport={(v) => viewports.current.set(fid, v)}
                     />
@@ -602,7 +675,7 @@ export function App() {
           })}
         </main>
 
-        {wb.inspectorOpen && entry && (
+        {wb.inspectorOpen && (entry || dbInfo) && (
           <>
             <Sash
               onResize={(dx) => setWb((w) => ({ ...w, inspectorWidth: clamp(w.inspectorWidth + (rev ? dx : -dx), 260, 900) }))}
@@ -610,19 +683,35 @@ export function App() {
               testId="sash-inspector"
             />
             <aside className="h-full shrink-0 border-zinc-200 bg-white" style={{ width: wb.inspectorWidth, [rev ? 'borderRightWidth' : 'borderLeftWidth']: 1 }}>
-              <Inspector
-                state={state}
-                entry={entry}
-                selection={selectionOf(entry.flow.id)}
-                onSelect={(s) => setSelection(entry.flow.id, s)}
-                updateFlow={(fn) => updateFlow(entry.flow.id, fn)}
-                onRenameNode={(o, n) => renameNode(entry.flow.id, o, n)}
-                onEdgeLayout={(i, p) => setEdgeLayout(entry.flow.id, i, p)}
-                onRelink={() => relink(entry.flow.id)}
-                onError={showError}
-                onOpenFlow={(id, sel) => openFlow(id, { sel: sel ?? null })}
-                onFindTable={findTableNow}
-              />
+              {dbInfo ? (
+                <DbTablePanel
+                  key={dbInfo.name}
+                  info={dbInfo}
+                  tables={tables}
+                  entry={entry}
+                  updateFlow={updateFlow}
+                  onOpenFlow={(id, sel) => openFlow(id, { sel })}
+                  onTable={showTable}
+                  onError={showError}
+                />
+              ) : (
+                entry && (
+                  <Inspector
+                    state={state}
+                    entry={entry}
+                    selection={selectionOf(entry.flow.id)}
+                    onSelect={(s) => setSelection(entry.flow.id, s)}
+                    updateFlow={(fn) => updateFlow(entry.flow.id, fn)}
+                    onPatchNode={(id, p) => patchNode(entry.flow.id, id, p)}
+                    onRenameNode={(o, n) => renameNode(entry.flow.id, o, n)}
+                    onEdgeLayout={(i, p) => setEdgeLayout(entry.flow.id, i, p)}
+                    onRelink={() => relink(entry.flow.id)}
+                    onError={showError}
+                    onOpenFlow={(id, sel) => openFlow(id, { sel: sel ?? null })}
+                    onFindTable={findTableNow}
+                  />
+                )
+              )}
             </aside>
           </>
         )}

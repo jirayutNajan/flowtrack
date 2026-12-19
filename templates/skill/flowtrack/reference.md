@@ -2,7 +2,8 @@
 
 ```
 .flowtrack/
-  config.yaml              # name, editor (code | cursor | webstorm | zed | … ; empty = auto), port
+  config.yaml              # name, editor (code | cursor | webstorm | zed | … ; empty = auto), port,
+                           # schema (optional list of files/folders with the DB schema; empty = find it)
   flows/<id>.yaml          # one flow per file — you edit these
   flows/<folder>/<id>.yaml # flows can live in folders (any depth); ids stay unique across folders
   layout/<id>.json         # block positions + arrow shapes — written by the UI only, never by agents
@@ -35,18 +36,29 @@ nodes:
     kind: decision
     label: Project expired?
     note: Free text / markdown — business rule, why, gotchas.
-    parent: backend               # must be the id of a group block
+    parent: backend               # must be the id of a group block (not for `note` blocks)
     code:                         # optional, any number of links
       - file: src/receipt/issueReceipt.ts   # repo-relative path
         lines: [ 16, 18 ]                   # inclusive, 1-based
         symbol: issueReceipt                # optional: helps locate code after big edits
         hash: 1a2b3c4d5e6f                  # written by flowtrack; omit it and run `relink`
+  - id: remember
+    kind: note                    # a sticky note: only a label (any number of lines), optionally code
+    label: |-
+      Numbers are never reused.
+      Ask accounting about refunds.
 edges:                            # write them in reading order; a decision's main/"yes" arrow first
   - { from: start, to: check-expired }
   - { from: check-expired, to: reject, label: "yes" }
 ```
 
+A `note` block has no `note` and no `parent`: write everything in `label`. (Older files that have both still
+load: the `note` text is added under the label.)
+
 When all tables are plain names they are written inline: `tables: [ project, receipt ]`.
+
+Use the table names of the real database schema: the UI's Database view joins a flow's tables with the
+tables it reads from the repo (Prisma, Drizzle, TypeORM, Django, SQLAlchemy, Rails, Laravel, DBML, SQL).
 
 Validation (`flowtrack validate`) checks: required fields, id format, unique node ids, arrows
 point at existing nodes, `parent` is a group, a table is listed once, a flow doesn't list itself in

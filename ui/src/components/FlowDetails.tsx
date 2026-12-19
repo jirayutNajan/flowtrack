@@ -10,7 +10,8 @@ interface Props {
   updateFlow: (fn: (f: Flow) => Flow) => void;
   onOpenFlow: (flowId: string) => void;
   onSelect: (s: Selection) => void;
-  onFindTable: (table: string) => void;
+  /** Known table names, offered while typing. */
+  tableNames: string[];
   /** Flow actions (rename id, move, delete) — same as the Flows view's right-click menu. */
   flowMenu: (flowId: string) => (MenuItem | 'sep')[];
 }
@@ -18,7 +19,7 @@ interface Props {
 const norm = (s: string) => s.trim().toLowerCase();
 
 /** The "Flow" view of the side bar: what the open flow is, and what it might affect. */
-export function FlowDetails({ state, entry, selection, updateFlow, onOpenFlow, onSelect, onFindTable, flowMenu }: Props) {
+export function FlowDetails({ state, entry, selection, updateFlow, onOpenFlow, onSelect, tableNames, flowMenu }: Props) {
   const { flow } = entry;
   const titleOf = (id: string) => state.flows.find((f) => f.flow.id === id)?.flow.title ?? id;
   const [newTable, setNewTable] = useState('');
@@ -59,7 +60,7 @@ export function FlowDetails({ state, entry, selection, updateFlow, onOpenFlow, o
       >
         <CommitInput value={flow.title} onCommit={(title) => title.trim() && updateFlow((f) => ({ ...f, title: title.trim() }))} className="font-semibold" testId="flow-title" />
         <div className="mt-2">
-          <CommitInput multiline rows={2} value={flow.description ?? ''} onCommit={(d) => updateFlow((f) => ({ ...f, description: d || undefined }))} placeholder="What is this flow about?" />
+          <CommitInput multiline value={flow.description ?? ''} onCommit={(d) => updateFlow((f) => ({ ...f, description: d || undefined }))} placeholder="What is this flow about?" />
         </div>
         <div className="mt-1 truncate font-mono text-[10px] text-zinc-400" title="File in your repo">
           .flowtrack/flows/{entry.folder ? `${entry.folder}/` : ''}
@@ -71,47 +72,30 @@ export function FlowDetails({ state, entry, selection, updateFlow, onOpenFlow, o
       <Section
         title="Affected Database Tables"
         testId="affected-tables"
-        help="Tables that might be affected if this flow changes. Click a table to see every flow that uses it; use ✎ to add a note and code links (query, migration…)."
+        help="Tables that might be affected if this flow changes. Click a table for its note and code links (query, migration…)."
       >
         <ul className="space-y-1">
           {flow.affects.tables.map((t) => (
-            <li
-              key={t.name}
-              className={`group rounded border px-2 py-1 ${tableSelected(t.name) ? 'border-blue-400 bg-blue-50' : 'border-zinc-200 bg-white'}`}
-              data-testid={`table-${t.name}`}
-            >
-              <div className="flex items-center gap-1.5">
-                <button className="min-w-0 truncate text-left font-mono text-xs text-zinc-800 hover:text-blue-700 hover:underline" onClick={() => onFindTable(t.name)} title="Find every flow that uses this table">
-                  {t.name}
-                </button>
-                {(t.code?.length ?? 0) > 0 && (
-                  <span className="rounded bg-zinc-900/5 px-1 font-mono text-[10px] text-zinc-500" title={`${t.code!.length} code link(s)`}>
-                    {'</>'} {t.code!.length}
-                  </span>
-                )}
-                <span className="flex-1" />
-                <button
-                  className={`rounded p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-blue-700 ${tableSelected(t.name) ? 'text-blue-700' : ''}`}
-                  title="Note and code links for this table"
-                  onClick={() => onSelect({ type: 'table', name: t.name })}
-                  data-testid="edit-table"
-                >
-                  <Icon name="edit" className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  className="px-0.5 text-zinc-400 hover:text-red-600"
-                  onClick={() => updateFlow((f) => ({ ...f, affects: { ...f.affects, tables: f.affects.tables.filter((x) => x.name !== t.name) } }))}
-                  title="Remove"
-                  aria-label="Remove"
-                >
-                  ×
-                </button>
-              </div>
-              {t.note && (
-                <button className="line-clamp-2 w-full text-left text-[11px] text-zinc-500" onClick={() => onSelect({ type: 'table', name: t.name })} title={t.note}>
-                  {t.note}
-                </button>
-              )}
+            <li key={t.name} className={`flex items-start rounded border ${tableSelected(t.name) ? 'border-blue-400 bg-blue-50' : 'border-zinc-200 bg-white hover:border-blue-300'}`} data-testid={`table-${t.name}`}>
+              <button className="min-w-0 flex-1 px-2 py-1 text-left" onClick={() => onSelect({ type: 'table', name: t.name })} title="Show note and code links" data-testid="table-row">
+                <span className="flex items-center gap-1.5">
+                  <span className="truncate font-mono text-xs text-zinc-800">{t.name}</span>
+                  {(t.code?.length ?? 0) > 0 && (
+                    <span className="rounded bg-zinc-900/5 px-1 font-mono text-[10px] text-zinc-500" title={`${t.code!.length} code link(s)`}>
+                      {'</>'} {t.code!.length}
+                    </span>
+                  )}
+                </span>
+                {t.note && <span className="line-clamp-2 text-[11px] text-zinc-500">{t.note}</span>}
+              </button>
+              <button
+                className="px-2 py-1 text-zinc-400 hover:text-red-600"
+                onClick={() => updateFlow((f) => ({ ...f, affects: { ...f.affects, tables: f.affects.tables.filter((x) => x.name !== t.name) } }))}
+                title="Remove"
+                aria-label="Remove"
+              >
+                ×
+              </button>
             </li>
           ))}
         </ul>
@@ -131,8 +115,8 @@ export function FlowDetails({ state, entry, selection, updateFlow, onOpenFlow, o
             data-testid="add-table"
           />
           <datalist id="all-tables">
-            {state.tables.map((t) => (
-              <option key={t.table} value={t.table} />
+            {tableNames.map((t) => (
+              <option key={t} value={t} />
             ))}
           </datalist>
         </form>

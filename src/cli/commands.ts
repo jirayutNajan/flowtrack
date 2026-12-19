@@ -142,7 +142,7 @@ export function cmdShow(ctx: Ctx, id: string): Result {
   }
   out.push(`affects flows: ${flow.affects.flows.join(', ') || '-'}`, '', 'nodes:');
   for (const n of flow.nodes) {
-    out.push(`  [${n.kind}] ${n.id}: ${n.label}${n.parent ? `  (in ${n.parent})` : ''}`);
+    out.push(`  [${n.kind}] ${n.id}: ${n.label.replace(/\s*\n\s*/g, ' / ')}${n.parent ? `  (in ${n.parent})` : ''}`);
     if (n.note) out.push(`      note: ${n.note.split('\n')[0]}`);
     (n.code ?? []).forEach((c, i) => {
       const s = statusOf(n.id, i);

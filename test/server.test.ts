@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/server/app.js';
 import type { AppState } from '../src/server/app.js';
+import type { DbSchema } from '../src/core/dbschema.js';
 import { demoCopy } from './helpers.js';
 
 const H = { host: 'localhost:4321', 'content-type': 'application/json' };
@@ -89,10 +90,22 @@ describe('server', () => {
     expect(store.loadFlow('create-project').affects.tables[0]!.code![0]!.hash).toBeTruthy();
   });
 
+  it('returns DB tables from schema files and reports which files it read', async () => {
+    const store = demoCopy();
+    const seen: string[][] = [];
+    const { app } = createApp({ store, onSchemaFiles: (f) => void seen.push(f) });
+    const s = (await (await app.request('/api/schema', { headers: H })).json()) as DbSchema;
+    expect(s.tables.map((t) => t.name)).toEqual(['project', 'receipt', 'receipt_book']);
+    expect(seen).toEqual([['src/db/schema.sql']]);
+  });
+
   it('saves and clears layout', async () => {
     const { req, store } = setup();
     await req('PUT', '/api/flows/create-project/layout', { nodes: { start: { x: 10.4, y: 20 } } });
     expect(store.loadLayout('create-project').nodes.start).toEqual({ x: 10, y: 20 });
+    const route = { from: 'bottom', to: 'top', at: [40.4, -10.2, 90] };
+    await req('PUT', '/api/flows/create-project/layout', { nodes: {}, edges: { 'start->validate': { route } } });
+    expect(store.loadLayout('create-project').edges['start->validate']).toEqual({ route: { ...route, at: [40, -10, 90] } });
     await req('DELETE', '/api/flows/create-project/layout');
     expect(store.loadLayout('create-project').nodes).toEqual({});
   });

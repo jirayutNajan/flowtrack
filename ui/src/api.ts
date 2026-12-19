@@ -2,10 +2,12 @@
 import type { AppState } from '../../src/server/app';
 import type { Flow, Layout } from '../../src/core/schema';
 import type { FlowCheck } from '../../src/core/staleness';
+import type { DbSchema } from '../../src/core/dbschema';
 
 export type { AppState, Flow, Layout, FlowCheck };
 export type { FlowEntry } from '../../src/server/app';
-export type { FlowNode, FlowEdge, CodeRef, NodeKind, TableRef, EdgeLayout, Side } from '../../src/core/schema';
+export type { FlowNode, FlowEdge, CodeRef, NodeKind, TableRef, EdgeLayout, EdgeRoute, Side } from '../../src/core/schema';
+export type { DbSchema, DbTable, DbColumn } from '../../src/core/dbschema';
 export type { RefCheck, RefStatus } from '../../src/core/staleness';
 
 export class ApiError extends Error {
@@ -52,6 +54,8 @@ export const api = {
   saveLayout: (id: string, layout: Layout) => call<Layout>('PUT', `/api/flows/${enc(id)}/layout`, layout),
   clearLayout: (id: string) => call<{ ok: true }>('DELETE', `/api/flows/${enc(id)}/layout`),
   relink: (id: string) => call<{ changes: string[] }>('POST', `/api/flows/${enc(id)}/relink`),
+  /** DB tables read from the repo's schema files (Prisma, SQL, …). */
+  schema: () => call<DbSchema>('GET', '/api/schema'),
   files: () => call<{ files: string[] }>('GET', '/api/files'),
   file: (path: string, start: number, end: number) =>
     call<FileSlice>('GET', `/api/file?${new URLSearchParams({ path, start: String(start), end: String(end) })}`),

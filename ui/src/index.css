@@ -21,6 +21,28 @@ body.resizing * {
   user-select: none !important;
 }
 
+/* Dragging an arrow segment: keep its cursor even when the mouse runs ahead of the line. */
+body.dragging-x,
+body.dragging-x * {
+  cursor: ew-resize !important;
+  user-select: none !important;
+}
+body.dragging-y,
+body.dragging-y * {
+  cursor: ns-resize !important;
+  user-select: none !important;
+}
+
+/* Multi-line fields: roomy, and growing with their text. */
+.ft-textarea {
+  display: block;
+  field-sizing: content;
+  min-height: 9.5rem;
+  max-height: 60vh;
+  line-height: 1.5;
+  resize: vertical;
+}
+
 /* Code preview (shiki output) */
 .code-preview pre {
   margin: 0;
@@ -61,6 +83,47 @@ body.resizing * {
   stroke: #2563eb !important;
   stroke-width: 2.5 !important;
 }
+.react-flow__edge:hover .react-flow__edge-path {
+  stroke: #3b82f6 !important;
+  stroke-width: 2.5 !important;
+}
+/* The line itself ignores the mouse; its segments' wider hit areas react instead. */
+.react-flow__edge .react-flow__edge-path {
+  pointer-events: none;
+}
+.ft-segment {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16;
+  pointer-events: stroke;
+}
+.ft-grip {
+  fill: #2563eb;
+  stroke: white;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+/* Resizing groups and notes: easier to grab than the 1px line / 5px corner drawn. */
+.react-flow__resize-control.handle {
+  width: 9px;
+  height: 9px;
+}
+.react-flow__resize-control::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+}
+
+/* Sticky note */
+.ft-sticky {
+  background: linear-gradient(#fff6b0, #feec8a);
+  border-radius: 2px 2px 14px 2px;
+  box-shadow:
+    0 1px 2px rgb(113 63 18 / 0.18),
+    0 6px 12px -4px rgb(113 63 18 / 0.28);
+}
+
 .react-flow__handle {
   width: 8px;
   height: 8px;

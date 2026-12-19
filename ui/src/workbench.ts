@@ -1,7 +1,7 @@
 // Editor-like workbench state (open tabs, editor groups, panel sizes), kept in localStorage.
 // Pure functions so they can be unit-tested without a browser.
 
-export type ViewId = 'details' | 'explorer' | 'find' | 'settings';
+export type ViewId = 'details' | 'explorer' | 'find' | 'database' | 'settings';
 
 export interface EditorGroup {
   tabs: string[];

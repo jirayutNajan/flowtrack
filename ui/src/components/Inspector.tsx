@@ -16,6 +16,8 @@ interface Props {
   selection: Selection;
   onSelect: (s: Selection) => void;
   updateFlow: (fn: (f: Flow) => Flow) => void;
+  /** Change a block; also keeps its place on the canvas when its group changes. */
+  onPatchNode: (nodeId: string, patch: Partial<FlowNode>) => void;
   onRenameNode: (oldId: string, newId: string) => void;
   onEdgeLayout: (index: number, patch: EdgeLayout | null) => void;
   onRelink: () => void;
@@ -82,7 +84,8 @@ function Overview({ entry, onSelect, onRelink }: Props) {
       <Section title="Tips">
         <ul className="list-disc space-y-1 pl-4 text-xs text-zinc-500">
           <li>Drag from a block's dot to another block to connect. Arrows pick their sides automatically.</li>
-          <li>Select an arrow, then drag its middle to move it, or drag an end onto another dot.</li>
+          <li>Drag any part of an arrow to move that part. Select it to drag an end onto another dot.</li>
+          <li>Hover a block to see its note and code. Double-click a sticky note to write on it.</li>
           <li>Drop a block on a group to put it in the group; drag it out to take it out.</li>
           <li>Select a block or arrow and press Delete to remove it.</li>
           <li>Changes are saved to <code>.flowtrack/</code> in your repo.</li>
@@ -92,11 +95,13 @@ function Overview({ entry, onSelect, onRelink }: Props) {
   );
 }
 
-function NodePanel({ node, entry, updateFlow, onRenameNode, onError, state }: Props & { node: FlowNode }) {
+function NodePanel({ node, entry, onPatchNode, onRenameNode, onError, state }: Props & { node: FlowNode }) {
   const refs = node.code ?? [];
   const checks = entry.check.refs.filter((r) => r.nodeId === node.id && !r.table);
   const groups = entry.flow.nodes.filter((n) => n.kind === 'group' && n.id !== node.id);
-  const patch = (p: Partial<FlowNode>) => updateFlow((f) => ({ ...f, nodes: f.nodes.map((n) => (n.id === node.id ? { ...n, ...p } : n)) }));
+  const patch = (p: Partial<FlowNode>) => onPatchNode(node.id, p);
+  // A sticky note is just text: no separate note field and no group.
+  const sticky = node.kind === 'note';
 
   const rename = (newId: string) => {
     const id = newId.trim();
@@ -107,11 +112,11 @@ function NodePanel({ node, entry, updateFlow, onRenameNode, onError, state }: Pr
 
   return (
     <>
-      <Section title="Block" testId="node-panel">
+      <Section title={sticky ? 'Sticky note' : 'Block'} testId="node-panel">
         <div className="space-y-2">
           <label className="block text-xs text-zinc-500">
-            Label
-            <CommitInput value={node.label} onCommit={(label) => patch({ label })} testId="node-label" />
+            {sticky ? 'Text' : 'Label'}
+            <CommitInput key={String(sticky)} multiline={sticky} value={node.label} onCommit={(label) => patch({ label })} placeholder={sticky ? 'Write anything, on as many lines as you like…' : undefined} testId="node-label" />
           </label>
           <div className="flex gap-2">
             <label className="block flex-1 text-xs text-zinc-500">
@@ -128,28 +133,32 @@ function NodePanel({ node, entry, updateFlow, onRenameNode, onError, state }: Pr
                 ))}
               </select>
             </label>
-            <label className="block flex-1 text-xs text-zinc-500">
-              In group
-              <select
-                className="w-full rounded border border-zinc-300 bg-white px-2 py-1 text-sm"
-                value={node.parent ?? ''}
-                onChange={(e) => patch({ parent: e.target.value || undefined })}
-                disabled={node.kind === 'group'}
-                data-testid="node-group"
-              >
-                <option value="">— none —</option>
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.label || g.id}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {!sticky && (
+              <label className="block flex-1 text-xs text-zinc-500">
+                In group
+                <select
+                  className="w-full rounded border border-zinc-300 bg-white px-2 py-1 text-sm"
+                  value={node.parent ?? ''}
+                  onChange={(e) => patch({ parent: e.target.value || undefined })}
+                  disabled={node.kind === 'group'}
+                  data-testid="node-group"
+                >
+                  <option value="">— none —</option>
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.label || g.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
-          <label className="block text-xs text-zinc-500">
-            Note
-            <CommitInput multiline value={node.note ?? ''} onCommit={(note) => patch({ note: note || undefined })} placeholder="Explain this step (business rule, why, gotchas)…" testId="node-note" />
-          </label>
+          {!sticky && (
+            <label className="block text-xs text-zinc-500">
+              Note
+              <CommitInput multiline value={node.note ?? ''} onCommit={(note) => patch({ note: note || undefined })} placeholder="Explain this step (business rule, why, gotchas)…" testId="node-note" />
+            </label>
+          )}
           <label className="block text-xs text-zinc-500">
             Id
             <CommitInput value={node.id} onCommit={rename} className="font-mono text-xs" />
@@ -447,9 +456,9 @@ function EdgePanel({ index, entry, updateFlow, onSelect, onEdgeLayout }: Props &
           </label>
         ))}
       </div>
-      <p className="mt-2 text-[11px] text-zinc-500">Drag the arrow's middle to move it; drag either end onto another dot to re-attach it.</p>
+      <p className="mt-2 text-[11px] text-zinc-500">Drag any part of the arrow to move it (double-click resets); drag either end onto another dot to re-attach it.</p>
       <div className="mt-3 flex gap-2">
-        <Button onClick={() => onEdgeLayout(index, null)} disabled={!l.from && !l.to && !l.dx && !l.dy} testId="edge-reset" title="Back to automatic sides and a straight middle">
+        <Button onClick={() => onEdgeLayout(index, null)} disabled={!l.from && !l.to && !l.route && !l.dx && !l.dy} testId="edge-reset" title="Back to automatic sides and path">
           Reset shape
         </Button>
         <Button

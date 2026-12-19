@@ -3,7 +3,7 @@ import { codeToHtml } from 'shiki';
 import { api, type CodeRef } from '../api';
 import { Button } from './ui';
 
-export function CodePreview({ codeRef, onError }: { codeRef: CodeRef; onError: (msg: string) => void }) {
+export function CodePreview({ codeRef, onError, maxHeight = 420 }: { codeRef: CodeRef; onError: (msg: string) => void; maxHeight?: number }) {
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -62,7 +62,7 @@ export function CodePreview({ codeRef, onError }: { codeRef: CodeRef; onError: (
           Open in editor ↗
         </Button>
       </div>
-      <div ref={box} className="code-preview max-h-[420px] overflow-auto">
+      <div ref={box} className="code-preview relative overflow-auto" style={{ maxHeight }}>
         {error ? <div className="p-3 text-xs text-red-300">{error}</div> : html ? <div dangerouslySetInnerHTML={{ __html: html }} /> : <div className="p-3 text-xs text-zinc-400">Loading…</div>}
       </div>
     </div>

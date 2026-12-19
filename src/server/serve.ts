@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { serve, type ServerType } from '@hono/node-server';
 import { watch } from 'chokidar';
 import type { Store } from '../core/store.js';
@@ -13,7 +14,21 @@ export interface Running {
 
 export async function startServer(store: Store, port: number): Promise<Running> {
   const uiDir = packagePath('dist', 'ui') ?? undefined;
-  const { app, notify } = createApp({ store, uiDir });
+  const schemaFiles = new Set<string>();
+  const { app, notify } = createApp({
+    store,
+    uiDir,
+    onSchemaFiles: (files) => {
+      for (const f of files) {
+        const abs = store.resolveInRepo(f);
+        schemaFiles.add(abs);
+        if (!watched.has(abs)) {
+          watched.add(abs);
+          watcher.add(abs);
+        }
+      }
+    },
+  });
 
   // Watch .flowtrack/ (flows edited by the UI or an agent) and every source file a code link points to
   // (so "outdated" badges update while an agent edits code).
@@ -35,11 +50,16 @@ export async function startServer(store: Store, port: number): Promise<Running> 
       }
   };
   syncCodeFiles();
+  let schemaChanged = false;
   watcher.on('all', (_event, path) => {
+    // config.yaml can change which schema files are read.
+    if (schemaFiles.has(path) || path === join(store.dir, 'config.yaml')) schemaChanged = true;
     clearTimeout(timer);
     timer = setTimeout(() => {
       if (path.startsWith(store.dir)) syncCodeFiles();
       notify('change');
+      if (schemaChanged) notify('schema');
+      schemaChanged = false;
     }, 120);
   });
 

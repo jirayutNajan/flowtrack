@@ -40,6 +40,9 @@ describe('cli', () => {
     const show = await run(['show', 'issue-receipt'], s.root);
     expect(show.out).toContain('[decision] check-expired: Project expired?');
     expect(show.out).toContain('check-expired → reject  "yes"');
+    const file = join(s.root, '.flowtrack/flows/create-project.yaml');
+    writeFileSync(file, readFileSync(file, 'utf8').replace('label: "Tables: see src/db/schema.sql"', 'label: "line one\\nline two"'));
+    expect((await run(['show', 'create-project'], s.root)).out).toContain('[note] schema: line one / line two\n');
     const tables = (await run(['tables', '--json'], s.root)).json();
     expect(tables.tables.find((t: { table: string }) => t.table === 'receipt').flows).toEqual(['issue-receipt']);
     expect((await run(['show', 'nope'], s.root)).code).toBe(2);

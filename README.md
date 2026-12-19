@@ -13,7 +13,10 @@ flows might be affected and keeps their code links in sync.
 - Editor-like UI: activity bar, Flows tree with folders, tabs you can drag, split view, resizable panels.
 - Click a block → code preview → **Open in editor** (VS Code, Cursor, …). Attach code by typing
   `file:10-24`, browsing the repo and clicking lines, or dropping a file from your editor / file manager.
+- Hover a block to read its note and code without leaving the canvas. Sticky notes for loose remarks.
 - Affected tables can carry a note and code links (the query, the migration…).
+- **Database view**: the tables and columns of your project, read from its schema files — Prisma, Drizzle,
+  TypeORM, Django, SQLAlchemy, Rails, Laravel, DBML or plain SQL — with the flows that use each table.
 - Code links remember a hash: when code moves or changes, blocks and tabs show **outdated** badges.
 - Your agent uses it through a **Claude Code skill** + CLI (`flowtrack affected`, `check`, `relink`, …).
 
@@ -49,6 +52,7 @@ Optional `.flowtrack/config.yaml`:
 name: my-app
 editor: cursor   # code | cursor | webstorm | zed | … (empty = auto-detect)
 port: 4321
+schema: [ prisma/schema.prisma ]   # files/folders with the DB schema (empty = search the repo)
 ```
 
 ## With an AI agent
@@ -86,10 +90,10 @@ File format: [templates/skill/flowtrack/reference.md](templates/skill/flowtrack/
 
 | | |
 |---|---|
-| Activity bar (far left) | **Flow** (details of the open flow) · **Flows** (tree with folders) · **Find** (search, flows by table) · Settings (bottom) |
+| Activity bar (far left) | **Flow** (details of the open flow) · **Flows** (tree with folders) · **Find** (search, flows by table) · **Database** (tables and columns from your schema files) · Settings (bottom) |
 | Flows view | New flow / folder buttons, right-click for rename / change id / delete, drag flows onto folders |
 | Tabs | Open flows. Drag to reorder, drop on the left/right half of an editor to split, middle-click closes |
-| Canvas | Drag blocks (drop on a group to put them in it); select an arrow and drag its middle to move it, or drag an end to another dot |
+| Canvas | Drag blocks (drop on a group to put them in it); drag any part of an arrow to move that part, double-click it to reset; select it to drag an end to another dot; double-click a sticky note to write |
 | Panels | Drag the edges to resize; ⌘/Ctrl+B side bar, ⌘/Ctrl+Alt+B details panel, ⌘/Ctrl+P go to flow, ⌘/Ctrl+\\ split |
 
 ## Try the demo

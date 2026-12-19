@@ -20,8 +20,8 @@ restructures flows only when asked.
 ## UI (editor-like, modelled on VS Code)
 - **Activity bar** (far left, icons) switches the **side bar** view:
   1. *Flow* — details of the open flow: title, description, file path, "⋯" menu (change id, move, delete).
-     - *Affected Database Tables* — tables this flow might affect. Each row: name (click → Find view with
-       that table), code-link count, ✎ (opens the table in the right panel: note + code links), ×.
+     - *Affected Database Tables* — tables this flow might affect. Each row: name, code-link count, ×.
+       Clicking a row opens the table in the right panel (note + code links).
      - *Affected Flows* — other flows this flow might affect (picked by hand).
      - *Related* — flows that list this one, flows sharing a table (computed).
      - Section explanations are in a "?" tooltip next to the title.
@@ -30,8 +30,15 @@ restructures flows only when asked.
      (open to the side, rename title, change id, move to top level, delete; folders: new flow/folder here,
      rename, delete — flows inside move up, nothing is lost).
   3. *Find* — text search over flow titles, block labels/notes, file paths, table names; *Flows by table*:
-     every table with the flows that list it and each flow's note for it.
-  4. *Settings* (gear, bottom) — project name and editor (written to `config.yaml`); side bar left/right;
+     every table with the flows that list it and each flow's note for it. Clicking a table also shows it in
+     the right panel at once.
+  4. *Database* — looks like Find: all tables of the project with their columns, search over both, how many
+     flows use each table, and which files they were imported from. Tables are read live from the schema
+     files in the repo (nothing is stored) and refresh when those files change. Formats: Prisma, Drizzle,
+     TypeORM, Django, SQLAlchemy, Rails `schema.rb`, Laravel migrations, DBML, SQL (CREATE/ALTER/DROP applied
+     in path order). Files are found automatically; `schema: [paths]` in `config.yaml` limits the search.
+     Tables that flows mention but no schema file has are listed under "Only in flows".
+  5. *Settings* (gear, bottom) — project name and editor (written to `config.yaml`); side bar left/right;
      reset layout; keyboard shortcuts.
 - **Tabs** across the top of each editor group = open flows (not all flows). Drag to reorder or into
   another group; drop on the left/right part of an editor to split it; split button; middle-click closes.
@@ -39,21 +46,29 @@ restructures flows only when asked.
   collapsed folders are remembered per project in the browser. `#/<flow-id>` in the URL opens that flow.
 - Panels are resizable (drag the edge; double-click resets) and collapsible (⌘/Ctrl+B side bar,
   ⌘/Ctrl+Alt+B right panel). ⌘/Ctrl+P = go to flow. ⌘/Ctrl+\ = split. Status bar: flow count, outdated links, editor.
-- **Canvas** (center): blocks and arrows. Block kinds: start, step, decision, end, note, group
-  (a box that contains other blocks, e.g. "Backend"). Arrows can carry a label ("yes"/"no").
+- **Canvas** (center): blocks and arrows. Block kinds: start, step, decision, end, note (a sticky
+  note), group (a box that contains other blocks, e.g. "Backend"). Arrows can carry a label ("yes"/"no").
   - Blocks without a saved position are placed automatically: everything by ELK when nothing is saved
     yet; otherwise new blocks go next to a connected block so the user's arrangement is kept.
   - Dragging saves positions. Dropping a block on a group puts it in the group; dragging it out removes it.
   - Each block has a connection dot on every side. Arrows pick their sides automatically from where the
     blocks are (down → bottom→top, sideways → right→left, loop back up → around the side).
-  - Select an arrow, then drag its middle to move it (saved as an offset; double-click resets), or drag
-    either end onto another dot (fixes that side / re-attaches it to another block).
+  - Every straight part of every arrow can be dragged directly (dbdiagram-style): vertical parts move sideways,
+    horizontal ones up/down, and parts attached to a block grow a new corner. Double-click an arrow resets it.
+    The shape is kept as long as the arrow uses the same sides; it moves along with its group.
+  - Select an arrow to drag either end onto another dot (fixes that side / re-attaches it to another block).
+  - Groups resize from any edge or corner; the box follows the cursor and the blocks inside stay where they are.
+  - Sticky notes hold only text (any number of lines; double-click to write on the canvas) and optional code
+    links. They have no separate note, can't be in a group, and stay above arrows.
+  - Hovering a block shows a card with its note and code (with **Open in editor**).
   - Toolbar: add block of each kind (into the selected group if one is selected), auto layout (re-arranges
     everything and resets arrow shapes).
 - **Right panel**: details of the selection —
-  - block: kind, label, note, group, id, code links;
+  - block: kind, label, note, group, id, code links (sticky note: text, kind, id, code links);
   - arrow: label, which side it leaves/enters (auto or fixed), reset shape, delete;
-  - table: name, note, code links, other flows listing it.
+  - table of the open flow: name, note, code links, other flows listing it;
+  - table picked in Find or Database: every flow using it with its note (editable) and code, columns, which
+    tables refer to it, its definition in the schema file, and "add to the open flow".
   Each code link = file + line range (+ optional symbol). Add one by typing `file:10-24`, by **Browse**
   (search repo files, then click / shift-click lines, or "type lines later"), or by **dropping a file**
   from the editor/file manager (path filled in; type the lines). Selecting a link shows a **Code Preview**

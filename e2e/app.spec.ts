@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
+import type { Layout } from '../src/core/schema.js';
 
 const FIXTURE = join(import.meta.dirname, '.fixture');
 const flowFile = (id: string, folder = '') => join(FIXTURE, '.flowtrack', 'flows', folder, `${id}.yaml`);
@@ -16,6 +17,7 @@ async function stableBox(l: Locator) {
   return prev!;
 }
 const layoutFile = (id: string) => join(FIXTURE, '.flowtrack', 'layout', `${id}.json`);
+const savedLayout = (id = 'issue-receipt') => (existsSync(layoutFile(id)) ? (JSON.parse(readFileSync(layoutFile(id), 'utf8')) as Partial<Layout>) : {});
 
 test('shows the open flow, its details and the Flows tree', async ({ page }) => {
   await page.goto('/#/issue-receipt');
@@ -151,9 +153,9 @@ test('tabs: drag a tab to the right half of the editor to split, close it again'
   await expect(page.getByTestId('group-1')).toHaveCount(0);
 });
 
-test('affected table: note and code links via Browse, click name to find flows', async ({ page }) => {
+test('affected table: click the row for its note and code links, then find it in all flows', async ({ page }) => {
   await page.goto('/#/create-project');
-  await page.getByTestId('table-project').getByTestId('edit-table').click();
+  await page.getByTestId('table-project').getByTestId('table-row').click();
   await expect(page.getByTestId('table-panel')).toBeVisible();
   await page.getByTestId('table-note').fill('INSERT project');
   await page.getByTestId('table-note').blur();
@@ -179,12 +181,12 @@ test('affected table: note and code links via Browse, click name to find flows',
   await expect(page.getByTestId('add-code-spec')).toHaveValue('src/project/createProject.ts:');
   await expect(page.getByTestId('add-code-spec')).toBeFocused();
 
-  // Clicking a table name opens the Find view on that table.
-  await page.getByTestId('table-project').getByRole('button', { name: 'project', exact: true }).click();
+  // "Find in all flows" lists the flows, and the right panel shows the table itself.
+  await page.getByRole('button', { name: 'Find in all flows' }).click();
   await expect(page.getByTestId('find-view')).toBeVisible();
   await expect(page.getByTestId('find-results')).toContainText('Create project');
   await expect(page.getByTestId('find-results')).toContainText('Issue receipt');
-  await expect(page.getByTestId('find-results')).toContainText('INSERT project');
+  await expect(page.getByTestId('db-note-create-project')).toHaveValue('INSERT project');
 });
 
 test('dropping a file from the editor fills in its repo path', async ({ page }) => {
@@ -200,7 +202,7 @@ test('dropping a file from the editor fills in its repo path', async ({ page }) 
   await expect(page.getByTestId('add-code-spec')).toHaveValue('src/receipt/issueReceipt.ts:');
 });
 
-test('canvas: drag a block into a group, bend an arrow', async ({ page }) => {
+test('canvas: drag a block into a group, move arrows by any part', async ({ page }) => {
   await page.goto('/#/issue-receipt');
   const b = await stableBox(page.getByTestId('node-end'));
   const group = await stableBox(page.getByTestId('node-backend'));
@@ -211,19 +213,139 @@ test('canvas: drag a block into a group, bend an arrow', async ({ page }) => {
   await expect(page.getByTestId('node-group')).toHaveValue('backend');
   await expect.poll(() => readFileSync(flowFile('issue-receipt'), 'utf8')).toMatch(/id: end\n\s+kind: end\n\s+label: Done\n\s+parent: backend/);
 
-  // Select the "yes" arrow, then drag its label (the arrow's middle) sideways.
-  const yes = page.getByTestId('edge-handle-2');
-  await yes.click();
-  await expect(page.getByTestId('edge-panel')).toBeVisible();
-  const h = await stableBox(yes);
-  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+  // Drag an arrow without selecting it first: start → load project, pulled sideways by its middle.
+  const seg = await stableBox(page.getByTestId('edge-0-segment-0'));
+  const [sx, sy] = [seg.x + seg.width / 2, seg.y + seg.height / 2];
+  await page.mouse.move(sx, sy);
   await page.mouse.down();
-  await page.mouse.move(h.x + h.width / 2 - 80, h.y + h.height / 2, { steps: 6 });
+  await page.mouse.move(sx - 80, sy, { steps: 6 });
   await page.mouse.up();
-  await expect.poll(() => (existsSync(layoutFile('issue-receipt')) ? readFileSync(layoutFile('issue-receipt'), 'utf8') : '')).toMatch(/"check-expired->reject": \{\s+"dx": -\d+/);
+  await expect(page.getByTestId('edge-panel')).toBeVisible();
+  await expect.poll(() => savedLayout().edges?.['start->load-project']?.route?.at?.length).toBe(3);
+
+  // The "yes" / "no" arrows of a decision move the same way, by their label too.
+  const yes = await stableBox(page.getByTestId('edge-handle-2'));
+  await page.mouse.move(yes.x + yes.width / 2, yes.y + yes.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(yes.x + yes.width / 2 - 12, yes.y + yes.height / 2 - 12, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(() => savedLayout().edges?.['check-expired->reject']?.route).toBeTruthy();
 
   await page.getByTestId('edge-side-from').selectOption('left');
-  await expect.poll(() => readFileSync(layoutFile('issue-receipt'), 'utf8')).toContain('"from": "left"');
+  await expect.poll(() => savedLayout().edges?.['check-expired->reject']?.from).toBe('left');
   await page.getByTestId('edge-reset').click();
-  await expect.poll(() => readFileSync(layoutFile('issue-receipt'), 'utf8')).not.toContain('check-expired->reject');
+  await expect.poll(() => savedLayout().edges?.['check-expired->reject']).toBeUndefined();
+});
+
+test('canvas: blocks and groups stay under the cursor, also when the mouse jumps', async ({ page }) => {
+  await page.goto('/#/create-project');
+  for (const id of ['node-validate', 'node-end']) {
+    const b = await stableBox(page.getByTestId(id));
+    await page.mouse.move(b.x + 20, b.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 100, b.y + 40);
+    const now = (await page.getByTestId(id).boundingBox())!;
+    await page.mouse.up();
+    expect(Math.abs(now.x - b.x - 80)).toBeLessThan(2);
+    expect(Math.abs(now.y - b.y - 30)).toBeLessThan(2);
+  }
+  // A plain click selects without moving or saving anything.
+  await expect.poll(() => savedLayout('create-project').nodes?.end).toBeTruthy();
+  const saved = readFileSync(layoutFile('create-project'), 'utf8');
+  await page.getByTestId('node-start').click();
+  await expect(page.getByTestId('node-label')).toHaveValue('POST /projects');
+  expect(readFileSync(layoutFile('create-project'), 'utf8')).toBe(saved);
+});
+
+test('canvas: a group follows the cursor while it is resized, its blocks stay put', async ({ page }) => {
+  await page.goto('/#/issue-receipt');
+  const group = page.getByTestId('node-backend');
+  await stableBox(group);
+  await group.click({ position: { x: 20, y: 12 } });
+  const before = await stableBox(group);
+  const child = (await page.getByTestId('node-load-project').boundingBox())!;
+
+  // Bottom-right corner: the box is under the cursor before the button is released.
+  await page.mouse.move(before.x + before.width, before.y + before.height);
+  await page.mouse.down();
+  await page.mouse.move(before.x + before.width + 90, before.y + before.height + 40, { steps: 5 });
+  let box = (await group.boundingBox())!;
+  expect(Math.abs(box.width - before.width - 90)).toBeLessThan(6);
+  expect(Math.abs(box.height - before.height - 40)).toBeLessThan(6);
+  await page.mouse.up();
+
+  // Top-left corner: the group grows that way and the blocks inside don't move.
+  await page.mouse.move(before.x, before.y);
+  await page.mouse.down();
+  await page.mouse.move(before.x - 60, before.y - 30, { steps: 5 });
+  box = (await group.boundingBox())!;
+  expect(Math.abs(box.x - before.x + 60)).toBeLessThan(6);
+  const during = (await page.getByTestId('node-load-project').boundingBox())!;
+  expect(Math.abs(during.x - child.x)).toBeLessThan(3);
+  expect(Math.abs(during.y - child.y)).toBeLessThan(3);
+  await page.mouse.up();
+  const saved = await stableBox(group);
+  await expect.poll(() => savedLayout().nodes?.backend?.width).toBeGreaterThan(0);
+  await page.reload();
+  const again = await stableBox(group);
+  expect(again.width / again.height).toBeCloseTo(saved.width / saved.height, 1);
+});
+
+test('sticky note: many lines, no note or group fields, edited on the canvas', async ({ page }) => {
+  await page.goto('/#/issue-receipt');
+  await page.getByTestId('toolbar').getByText('+ note').click();
+  const note = page.getByTestId('node-note-1');
+  await expect(note).toBeVisible();
+  await expect(page.getByTestId('node-note')).toHaveCount(0);
+  await expect(page.getByTestId('node-group')).toHaveCount(0);
+  await page.getByTestId('node-label').fill('Remember\nask finance about refunds');
+  await page.getByTestId('node-label').blur();
+  await expect(note).toContainText('ask finance');
+  await expect.poll(() => readFileSync(flowFile('issue-receipt'), 'utf8')).toMatch(/kind: note\n\s+label: \|-\n\s+Remember\n\s+ask finance/);
+
+  await note.dblclick();
+  await page.getByTestId('note-editor-note-1').fill('Line 1\nLine 2\nLine 3');
+  await page.getByTestId('toolbar').click({ position: { x: 2, y: 2 } });
+  await expect.poll(() => readFileSync(flowFile('issue-receipt'), 'utf8')).toContain('Line 3');
+});
+
+test('hovering a block shows its note and code, with Open in editor', async ({ page }) => {
+  await page.goto('/#/issue-receipt');
+  const block = page.getByTestId('node-insert-receipt');
+  await stableBox(block);
+  await block.hover();
+  const card = page.getByTestId('hover-card');
+  await expect(card).toContainText('locks the receipt_book row');
+  await expect(card.getByTestId('code-preview')).toContainText('issueReceipt.ts');
+  // The mouse can travel into the card.
+  await card.getByTestId('open-editor').hover();
+  await page.waitForTimeout(400);
+  await expect(card).toBeVisible();
+  await page.mouse.move(5, 5);
+  await expect(card).toHaveCount(0);
+});
+
+test('Find and Database: picking a table shows it on the right at once; schema edits show up live', async ({ page }) => {
+  await page.goto('/#/issue-receipt');
+  await page.getByTestId('activity-find').click();
+  await page.getByTestId('find-table-receipt_book').click();
+  const panel = page.getByTestId('db-panel');
+  await expect(panel.getByTestId('db-columns')).toContainText('next_number');
+  await expect(panel.getByTestId('db-note-issue-receipt')).toHaveValue(/Reads next_number/);
+  await expect(panel.getByTestId('db-referenced-by')).toContainText('receipt');
+
+  await page.getByTestId('activity-database').click();
+  await expect(page.getByTestId('db-sources')).toContainText('src/db/schema.sql');
+  await page.getByTestId('db-search').fill('payer');
+  await expect(page.getByTestId('db-tables').getByRole('listitem')).toHaveCount(1);
+  await page.getByTestId('db-search').fill('');
+  await page.getByTestId('db-table-receipt').click();
+  await expect(panel.getByTestId('db-columns')).toContainText('payer_name');
+
+  const sql = join(FIXTURE, 'src/db/schema.sql');
+  writeFileSync(sql, readFileSync(sql, 'utf8') + '\nCREATE TABLE refund (id SERIAL PRIMARY KEY, receipt_id INT REFERENCES receipt(id));\n');
+  await page.getByTestId('db-table-refund').click();
+  await expect(panel).toContainText('No flow lists this table yet');
+  await page.getByTestId('db-add-to-flow').click();
+  await expect.poll(() => readFileSync(flowFile('issue-receipt'), 'utf8')).toContain('- refund');
 });
